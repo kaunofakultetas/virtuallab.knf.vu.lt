@@ -45,3 +45,6 @@ __pycache__/
 
 # graphify knowledge-graph output (regenerate with /graphify)
 graphify-out/
+
+# V2 template images (compressed qcow2, tens of GB): uploaded to V2 prod, never committed
+v2-templates/

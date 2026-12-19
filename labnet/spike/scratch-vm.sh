@@ -1,0 +1,114 @@
+#!/usr/bin/env bash
+#
+# Throwaway Debian 13 VM for stage 0 of the labnet proposal, under the
+# workstation's existing libvirt. Nothing is installed on the workstation:
+# every volume lives in libvirt's default pool and `down` removes all of it.
+#
+#   ./labnet/spike/scratch-vm.sh up      create and boot labnet-s0
+#   ./labnet/spike/scratch-vm.sh ssh     shell, or `ssh <command>` with stdin passed through
+#   ./labnet/spike/scratch-vm.sh down    destroy the VM and every volume
+#
+# Getting the spike in:  tar -c labnet | ./labnet/spike/scratch-vm.sh ssh 'tar -x'
+# First boot installs Incus and builds ZFS: watch `cloud-init status --wait`.
+
+set -Eeuo pipefail
+
+readonly NAME="labnet-s0"
+readonly POOL="default"
+readonly IMAGE_URL="https://cloud.debian.org/images/cloud/trixie/latest/debian-13-generic-amd64.qcow2"
+readonly BASE="${NAME}-base.qcow2" ROOT="${NAME}-root.qcow2" ZPOOL="${NAME}-pool.qcow2"
+# A dedicated passphrase-less key, so scripted sessions work without an agent.
+readonly STATE="${XDG_STATE_HOME:-$HOME/.local/state}/${NAME}"
+readonly KEY="$STATE/id_ed25519"
+
+virsh() { command virsh -c qemu:///system "$@"; }
+fail() { printf 'Error: %s\n' "$*" >&2; exit 1; }
+
+ssh_key() {
+    [[ -f "$KEY" ]] || { mkdir -p "$STATE" && ssh-keygen -q -t ed25519 -N '' -C "$NAME" -f "$KEY"; }
+    cat "$KEY.pub"
+}
+
+# The generic image runs the stock kernel, which zfs-dkms builds against; the
+# cloud image's kernel has no matching headers package. Headers are pinned to
+# the running kernel, because linux-headers-amd64 may point at a newer one.
+user_data() {
+    cat <<EOF
+#cloud-config
+hostname: ${NAME}
+ssh_authorized_keys:
+  - $(ssh_key)
+write_files:
+  - path: /etc/modprobe.d/zfs.conf
+    content: "options zfs zfs_arc_max=2147483648\n"
+runcmd:
+  - sed -i '/^Components:/{/contrib/!s/\$/ contrib/}' /etc/apt/sources.list.d/debian.sources
+  - apt-get update
+  - DEBIAN_FRONTEND=noninteractive apt-get install -y linux-headers-\$(uname -r) zfs-dkms zfsutils-linux incus genisoimage qemu-utils zstd golang-go ethtool sysstat ntfs-3g iputils-arping nftables git
+  - modprobe zfs
+  - usermod -aG incus-admin debian
+  - systemctl enable --now fstrim.timer
+EOF
+}
+
+cmd_up() {
+    virsh dominfo "$NAME" >/dev/null 2>&1 && fail "$NAME already exists; run down first"
+
+    local dir free
+    dir=$(virsh pool-dumpxml "$POOL" | sed -n 's:.*<path>\(.*\)</path>.*:\1:p')
+    free=$(df --output=avail -BG "$dir" | tail -1 | tr -dc 0-9)
+    (( free >= 80 )) || printf 'Warning: only %sG free under %s; stage 0 may need up to ~70G\n' "$free" "$dir" >&2
+
+    # Global, not local: the EXIT trap runs after this function has returned.
+    tmp=$(mktemp -d)
+    trap 'rm -rf "$tmp"' EXIT
+    curl -fL --progress-bar -o "$tmp/base.qcow2" "$IMAGE_URL"
+    user_data >"$tmp/user-data"
+
+    # Raw volume of the exact size, then upload: libvirt probes it as qcow2 on refresh.
+    virsh vol-create-as "$POOL" "$BASE" "$(stat -c %s "$tmp/base.qcow2")" --format raw >/dev/null
+    virsh vol-upload --pool "$POOL" "$BASE" "$tmp/base.qcow2"
+    virsh pool-refresh "$POOL" >/dev/null
+    virsh vol-create-as "$POOL" "$ROOT" 50G --format qcow2 \
+        --backing-vol "$BASE" --backing-vol-format qcow2 >/dev/null
+    virsh vol-create-as "$POOL" "$ZPOOL" 60G --format qcow2 >/dev/null
+
+    # UEFI, because on the workstation's QEMU 11.1 SeaBIOS resets the guest
+    # the moment GRUB hands over to the kernel.
+    virt-install --connect qemu:///system --import --noautoconsole \
+        --name "$NAME" --memory 16384 --vcpus 6 --cpu host-passthrough \
+        --osinfo debian13 --graphics none --network network=default --boot uefi \
+        --disk "vol=$POOL/$ROOT,bus=virtio,discard=unmap" \
+        --disk "vol=$POOL/$ZPOOL,bus=virtio,discard=unmap" \
+        --cloud-init "user-data=$tmp/user-data"
+
+    echo "Booting. Then: $0 ssh 'cloud-init status --wait'"
+}
+
+vm_ip() {
+    virsh domifaddr "$NAME" | awk '/ipv4/ {split($4, a, "/"); print a[1]; exit}'
+}
+
+# Host keys are not recorded: the VM is local, NATed and rebuilt at will.
+cmd_ssh() {
+    local ip
+    ip=$(vm_ip)
+    [[ -n "$ip" ]] || fail "$NAME has no address yet"
+    exec ssh -i "$KEY" -o IdentitiesOnly=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR \
+        "debian@$ip" "$@"
+}
+
+cmd_down() {
+    virsh destroy "$NAME" 2>/dev/null || true
+    virsh undefine "$NAME" --nvram --remove-all-storage 2>/dev/null || true
+    virsh vol-delete --pool "$POOL" "$BASE" 2>/dev/null || true
+    rm -rf "$STATE"
+    echo "Removed $NAME and its volumes."
+}
+
+case "${1:-}" in
+    up) cmd_up ;;
+    ssh) shift; cmd_ssh "$@" ;;
+    down) cmd_down ;;
+    *) sed -n '3,13p' "$0" >&2; exit 2 ;;
+esac

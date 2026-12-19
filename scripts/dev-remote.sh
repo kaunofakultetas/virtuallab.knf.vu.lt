@@ -32,6 +32,9 @@ Commands:
   groups            List persisted network groups and their allocations.
   group-errors      Non-active groups with last_error, and failed apply attempts.
   templates         List templates and how students connect to them.
+  template-configs  Firmware, machine, disk and NIC lines of templates and build images.
+  export-disk <vmid>
+                    Stream a guest's boot disk to stdout, zstd-compressed.
   instances         List live instances with their template and address.
   guacd-logs        Tail the Guacamole/guacd log from the Access LXC (200).
   vnets             List Proxmox SDN VNets and zones.
@@ -150,7 +153,54 @@ cmd_groups() {
 # Authenticated read-only readiness report, minted with a short-lived admin JWT
 # inside the backend container so no secret is passed through the shell.
 cmd_templates() {
-    in_ct "docker compose exec -T virtual-lab-postgres sh -c '\''psql -U \"\$POSTGRES_USER\" -d \"\$POSTGRES_DB\" -c \"SELECT id, type, name, proxmox_id, visible_to_students, connection_type, connection_config FROM templates ORDER BY id\"'\''"
+    in_ct "docker compose exec -T virtual-lab-postgres sh -c '\''psql -U \"\$POSTGRES_USER\" -d \"\$POSTGRES_DB\" -c \"SELECT id, type, name, proxmox_id, nic_model, visible_to_students, connection_type, connection_config FROM templates ORDER BY id\"'\''"
+}
+
+# The qm config lines that decide how a template boots elsewhere, for every
+# template and every 1xx build image, plus the LVs behind them. Read-only.
+cmd_template_configs() {
+    on_host bash -s <<'EOF'
+for id in $(qm list | awk 'NR>1{print $1}'); do
+    cfg=$(qm config "$id") || continue
+    if (( id >= 100 && id <= 199 )) || grep -q '^template: 1' <<<"$cfg"; then
+        echo "=== $id ==="
+        grep -E '^(name|bios|machine|scsihw|(net|scsi|sata|ide|virtio)[0-9]+|boot|ostype|efidisk0|cpu):' <<<"$cfg"
+    fi
+done
+echo "=== lvs ==="
+lvs -o lv_name,vg_name,lv_size,lv_attr,pool_lv,origin | grep -E '(base|vm)-(1[0-9]{2}|9[0-9]{3})-'
+EOF
+}
+
+# Streams a guest's boot disk to stdout as zstd, for stage 0 of the labnet
+# proposal. Nothing else may reach stdout. Proxmox keeps template base volumes
+# deactivated, so the LV is activated for the read and deactivated again
+# afterwards, but only if this command activated it. The data is never written.
+cmd_export_disk() {
+    local vmid="${1:?vmid required}"
+    [[ "$vmid" =~ ^[0-9]+$ ]] || fail "vmid must be numeric: $vmid"
+    on_host bash -s -- "$vmid" <<'EOF'
+set -euo pipefail
+id=$1
+command -v zstd >/dev/null || { echo "zstd not installed on host" >&2; exit 1; }
+cfg=$(qm config "$id")
+# Same rule as backend/src/proxmox/storage.ts: first boot-order entry, then scsi0.
+disk=""
+for dev in $(sed -n 's/^boot:.*order=\([^, ]*\).*/\1/p' <<<"$cfg" | tr ';' ' ') scsi0; do
+    line=$(sed -n "s/^${dev}: //p" <<<"$cfg")
+    [[ -n $line && $dev != net* && $line != *media=cdrom* ]] || continue
+    disk=${line%%,*}
+    break
+done
+[[ -n $disk ]] || { echo "no boot disk found for $id" >&2; exit 1; }
+path=$(pvesm path "$disk")
+if [[ ! -e $path ]]; then
+    lvchange -ay -K "${path#/dev/}" >&2
+    trap 'lvchange -an "${path#/dev/}" >&2' EXIT
+fi
+echo "exporting $disk ($path, $(blockdev --getsize64 "$path") bytes)" >&2
+nice ionice -c3 zstd -T0 -3 -c <"$path"
+EOF
 }
 
 cmd_instances() {
@@ -179,8 +229,8 @@ main() {
     (( $# >= 1 )) || { usage >&2; exit 2; }
     local command="$1"
     shift
-    # Only configure-gateway takes arguments; everything else stays arity-checked.
-    if [[ "$command" != "configure-gateway" ]] && (( $# > 0 )); then
+    # Only configure-gateway and export-disk take arguments; the rest stay arity-checked.
+    if [[ "$command" != "configure-gateway" && "$command" != "export-disk" ]] && (( $# > 0 )); then
         fail "$command takes no arguments"
     fi
     case "$command" in
@@ -194,6 +244,8 @@ main() {
         groups) cmd_groups ;;
         group-errors) cmd_group_errors ;;
         templates) cmd_templates ;;
+        template-configs) cmd_template_configs ;;
+        export-disk) cmd_export_disk "$@" ;;
         instances) cmd_instances ;;
         guacd-logs) cmd_guacd_logs ;;
         readiness) cmd_readiness ;;

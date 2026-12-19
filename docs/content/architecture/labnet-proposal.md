@@ -164,7 +164,7 @@ This split is why reconciliation goes away.
 | Configuration | Set when | Changes afterwards? |
 | --- | --- | --- |
 | A VM's tap name, MAC and address | The VM is created | Never |
-| `labnet-access`, its route and three nftables rules | The host is installed | Never |
+| `labnet-access`, its route, its three nftables rules and the tap guard | The host is installed | Never |
 | Groups and VM-to-group membership | Rows in Postgres | Yes: pushed to `labnet` |
 | `allow_same_group`, allowlists, peerings, session ports | Rows in Postgres | Yes: pushed to `labnet` |
 
@@ -200,7 +200,11 @@ flowchart TB
 
 The policy snapshot maps each tap to one VM: group, MAC, IPv4 address and
 session ports. `labnet` attaches to a tap when it appears and its name is in the
-table. A tap that is not in the table is ignored, so that VM has no network. A
+table. A tap that is not in the table is ignored, so that VM has no network.
+`incus restart` deletes and recreates a tap with the same name but a new
+ifindex, so `labnet` watches for links appearing and re-attaches. A reboot
+inside the guest only takes the link down for a few seconds, which `labnet`
+waits out. A
 frame whose source MAC or IP does not match its port is dropped. That replaces
 the per-VM IP filter, MAC filter and IPv6 ND/RA settings: anything that is not
 IPv4 or ARP is dropped.
@@ -270,8 +274,13 @@ VM's session ports, plus ICMP. Replies are allowed. A VM can never open a
 connection to Access.
 
 Docker turns on kernel forwarding for its own networks. That does not expose
-the lab: taps have no addresses or routes, so the kernel cannot forward to or
-from them. The only kernel path into the lab is `labnet-access`.
+the lab, as long as the host kernel never accepts a frame from a tap. Taps have
+no IPv4 address or route. Stage 0 found that they do get an IPv6 link-local
+address, and a guest could ping the host through it. So the installer adds one
+more static rule pair, which drops everything arriving from `lnt-*` interfaces
+at `prerouting` and at ARP `input`. `AF_PACKET` sees frames before netfilter,
+so `labnet` is unaffected; stage 0 forwarded through the guard. The only kernel
+path into the lab is `labnet-access`.
 
 The backend's Guacamole client does not change. It still creates connections to
 a VM address and port through the REST API.
@@ -393,11 +402,11 @@ runs the preflight.
 | Step | What `install.sh` does |
 | --- | --- |
 | Preflight | Checks `/dev/kvm` (nested virtualization), RAM, that the pool disk is empty, DNS for the domain |
-| Packages | Installs Docker and Incus from their Debian repositories |
-| Incus | `incus admin init --preseed`: a ZFS pool on the pool disk, a `lab` project, the `lab` and `legacy-bios` profiles, no managed network |
+| Packages | Installs Docker, Incus and `genisoimage` from the Debian repositories. Incus needs `genisoimage` for cloud-init seeds, and nothing else pulls it in |
+| Incus | `incus admin init --preseed`: `core.https_address` on loopback, a ZFS pool on the pool disk with `storage.images_volume` on it, a `restricted=true` `lab` project with `restricted.devices.nic=allow`, the `lab` and `legacy-bios` profiles, no managed network. Every p2p NIC sets `mtu=1500` |
 | Backend credentials | Creates a TLS client certificate restricted to the `lab` project and adds it to the Incus trust store |
 | Secrets | Generates `.env` with random secrets if it does not exist |
-| Access wiring | Writes the three static nftables rules for `lab-access` |
+| Access wiring | Writes the three static nftables rules for `lab-access`, and the guard that drops everything from `lnt-*` taps at `prerouting` and ARP `input` |
 | Stack | `docker compose up -d`: endpoint, backend, postgres, guacamole, `labnet` and the rest |
 | First admin | Creates the admin account and prints its password once |
 | Verify | Calls the readiness endpoint and prints the result |
@@ -441,32 +450,48 @@ tests need no host at all (see [Security](#security)).
 
 ## Migrating templates
 
-Today's templates have disks on `local-lvm`, attached through VirtIO SCSI, boot
-with legacy BIOS on the default machine type, and carry a cloud-init drive. The
-backend passes `ciuser`, `cipassword` and `ipconfig0=dhcp`.
+Production has four templates:
+
+| Template | Proxmox | Login | Status in stage 0 |
+| --- | --- | --- | --- |
+| Kali Linux (9000) | i440fx, SeaBIOS, virtio-scsi, virtio NIC, cloud-init drive | `user`, password from cloud-init | Boots, cloud-init applies, SSH and xrdp work |
+| OpenVAS (9002) | As Kali, no cloud-init drive | Its web UI | Not tested |
+| Windows 10 Vulnerable (9004) | As Kali, no cloud-init drive | Fixed `knf`/`knf` | Boots on q35 unchanged, DHCP, RDP answers |
+| Windows 7 Ransomware (9001), hidden | i440fx, **SATA disk**, **e1000 NIC** | Fixed `knf`/`knf` | Needs `virt-v2v`, then boots, DHCP, RDP answers |
 
 | Difference | In Incus | What to do |
 | --- | --- | --- |
-| Disk format | Needs a qcow2 or raw image | `qemu-img convert` the LVM-thin volume |
+| Disk format | Needs a qcow2 image | Stream the volume with `dev-remote.sh export-disk`, which activates the deactivated base volume for the read |
 | Legacy BIOS | VMs boot UEFI by default | The `legacy-bios` profile sets `security.csm=true` and `security.secureboot=false`. No guest change |
-| Machine type | Always q35 | Linux does not care. Windows templates are sysprepped, so they redetect hardware on first boot |
-| Disk bus | Also VirtIO SCSI | Nothing. Drivers are already installed |
-| Cloud-init | NoCloud seed disk | Linux works as it is. Windows: add `NoCloudConfigDriveService` to cloudbase-init's `metadata_services` |
+| Machine type | Always q35 | Nothing. Kali, Windows 7 and Windows 10 all moved from i440fx without a guest change |
+| Disk bus | VirtIO SCSI, virtio-blk, NVMe or USB; no SATA | Nothing for virtio-scsi templates. Windows 7 goes through `virt-v2v` |
+| NIC model | virtio only | Nothing. Windows 7's existing virtio drivers take over after `virt-v2v` |
+| Cloud-init | NoCloud seed disk | Linux works as it is. The Windows templates do not use it today |
 | Guest-agent IP discovery | Not needed | `labnet` assigns the address |
-| `nic_model = e1000` | Incus offers only virtio NICs for VMs | Needs a `raw.qemu` override, or those templates get virtio drivers. See open questions |
 
 Steps:
 
-1. **Windows, on Proxmox, ahead of time.** Boot each Windows build image, add
-   `NoCloudConfigDriveService` next to `ConfigDriveService`, and re-run cleanup
-   and sysprep. The new template works on both platforms.
-2. **Export.** `qemu-img convert -p -O qcow2 $(pvesm path local-lvm:base-9000-disk-0) tpl-9000.qcow2`
-   for each template and each build image.
+1. **Export** each template and build image with
+   `DEV_REMOTE_HOST=<host> ./scripts/dev-remote.sh export-disk <vmid>`, streamed
+   into a qcow2 through `qemu-nbd`. `labnet/spike/save-template.sh` does this,
+   plus the Windows 7 conversion, `virt-sparsify` and zstd compression. It
+   leaves one folder per template in the git-ignored `v2-templates/`, with the
+   qcow2, its `metadata.yaml` and a `SHA256SUMS` file. Those folders were made
+   on 2026-12-19 and are what the new production host imports. Re-run the
+   script before cutover if a template changes.
+2. **Convert Windows 7** with
+   `VIRTIO_WIN=virtio-win-0.1.173.iso virt-v2v -i disk ... --block-driver virtio-scsi`.
+   That needs `rhsrvany.exe` in `/usr/share/virt-tools`; see
+   [Stage 0 results](#stage-0-results).
 3. **Import** with `scripts/import-template.sh`.
 4. **Schema.** `templates.proxmox_id` becomes an Incus image alias plus a
-   firmware flag.
+   firmware flag. `nic_model` is dropped.
 5. **Test each template:** it boots, gets its address from `labnet`, the
-   cloud-init user and password apply, and RDP or SSH works through Guacamole.
+   cloud-init user and password apply where used, and RDP or SSH works through
+   Guacamole.
+
+If random VM passwords are extended to Windows, the Windows build images also
+need cloudbase-init with `NoCloudConfigDriveService` and `UserDataPlugin`.
 
 ## What changes in the repository
 
@@ -512,20 +537,44 @@ this proposal. Mitigations:
   parsers.
 - **Least privilege.** `labnet` holds only `NET_ADMIN` and `NET_RAW`. The
   backend talks to Incus with a certificate restricted to the `lab` project,
-  not through the Incus socket, which would be root on the host.
+  not through the Incus socket, which would be root on the host. The project
+  is `restricted=true`, which blocks `raw.qemu`, disks outside the pool and
+  privileged settings. **Open gap:** p2p NICs need
+  `restricted.devices.nic=allow`. That also allows a macvlan NIC on the host's
+  uplink, so a compromised backend could put a VM on the campus network next to
+  `labnet`. Incus has no setting that allows only p2p NICs. See
+  [Open questions](#open-questions).
 - **Small dependency set.** gVisor `netstack`, `insomniacslk/dhcp`, `miekg/dns`
   and the Prometheus client. Everything else is the standard library.
-- **No kernel path.** Taps have no address and no route, so a VM cannot reach
-  the host's kernel network stack at all, only `labnet`.
+- **No kernel path.** Taps have no IPv4 address and no route, and Debian's
+  default `rp_filter=2` drops IPv4 from an interface without an address. Taps
+  do get an IPv6 link-local address, which a guest could ping in stage 0. That
+  default is not something to rely on, so a static nftables guard drops
+  everything from `lnt-*` at `prerouting` and at ARP `input`. With the guard in
+  place, a VM reaches only `labnet`.
 
 ## Performance
 
-All forwarding happens in userspace (`AF_PACKET` on each tap). A reasonable
-expectation is 1 to 3 Gbit/s aggregate. That is not measured yet.
-Remote-desktop sessions and allowlisted web traffic are far below it, but a
-profile that floods traffic between VMs in the same group now costs host CPU,
-which is what the per-tap rate limit bounds. Stage 0 measures throughput before
-anything else is built.
+All forwarding happens in userspace (`AF_PACKET` on each tap). Stage 0 measured
+a two-port spike between two VMs with `iperf3`, under KVM nested in KVM:
+
+| Setup | One stream | Four streams | Spike CPU |
+| --- | --- | --- | --- |
+| `PACKET_VNET_HDR`, guest offloads on | 20 to 21 Gbit/s | 15 to 18 Gbit/s | about 65 % of one core |
+| No vnet header, guest checksum and segmentation offload off | about 5 Gbit/s | about 5 Gbit/s | about 87 % |
+| No vnet header, guest offloads on | TCP fails | | |
+
+So `labnet` reads and writes every tap with `PACKET_VNET_HDR`. Each frame then
+carries a 10-byte virtio-net header, and it can be a GSO super-frame of up to
+64 KB with an unfinished checksum. In the measurement more than half the frames
+were larger than 1514 bytes. The frame parser and the decision function have
+to handle both. The receive buffer must be at least 64 KB plus the header, and
+truncation must be detected with `MSG_TRUNC`.
+
+Remote-desktop sessions and allowlisted web traffic are far below these
+numbers. A profile that floods traffic between VMs in the same group now costs
+host CPU, which is what the per-tap rate limit bounds. The Hyper-V number comes
+in stage 5.
 
 ## Stages
 
@@ -536,7 +585,7 @@ current one keeps running until the switch.
 
 | Stage | Work | Done when | Touches |
 | --- | --- | --- | --- |
-| **0. Prove the unknowns** | A throwaway Debian + Incus VM. A 100-line spike that forwards frames between two VM taps with `AF_PACKET`, measured with `iperf`. Export one Kali and one Windows template and boot them with `legacy-bios`. Check cloud-init on both, and one e1000 template | Every item under [To verify](#to-verify-in-stage-0) has an answer, and throughput is known. Go or no-go | A scratch VM |
+| **0. Prove the unknowns** (done 2026-12-19: go, see [Stage 0 results](#stage-0-results)) | A throwaway Debian + Incus VM. A 100-line spike that forwards frames between two VM taps with `AF_PACKET`, measured with `iperf`. Export one Kali and one Windows template and boot them with `legacy-bios`. Check cloud-init on both, and one e1000 template | Every stage 0 belief has an answer, and throughput is known. Go or no-go | A scratch VM |
 | **1. `labnet` switch** | CI workflow. Port table, within-group switching, ARP, DHCP, the Access path, the policy API with its saved snapshot, per-tap rate limits. Namespace test suite | The suite passes for same-group, cross-group, spoofing and Access rows | Laptop and CI only |
 | **2. `labnet` egress** | DNS, the egress proxy, peering, drop counters, the per-port decision log, fuzzing | The suite covers every row of the isolation table | Laptop and CI only |
 | **3. Backend** | Incus client in place of the Proxmox client. MAC and address allocation. Snapshot push. Schema changes. Template form lists Incus images. Per-VM traffic view in the admin UI. Delete the mode switch. The stage 3 items from [Improvements bundled with V2](#improvements-bundled-with-v2) | Backend tests pass against a local Incus | The repository |
@@ -572,27 +621,57 @@ same code, so they are done on the same branch.
 Local-only backups protect against a bad deploy or a mistake, not against
 losing the host's disk. That is an accepted limit.
 
-## To verify in stage 0
+## Stage 0 results
 
-These are believed true but have not been checked on a running system:
+Checked on 2026-12-19 in a scratch Debian 13 VM (Incus 6.0.4, ZFS 2.3 through
+DKMS, kernel 6.12) on a workstation, so KVM nested inside KVM, not inside
+Hyper-V. The production templates 9000, 9001 and 9004 were streamed read-only
+from the production host. The spike is `labnet/spike/`; the scripts that built
+the scratch VM and copied the templates are next to it.
 
-- Incus can give a VM a tap NIC (`nictype=p2p` with a fixed `host_name`) that is
-  attached to nothing, and `labnet` can read and write it with `AF_PACKET`.
-- `security.csm=true` boots the exported legacy-BIOS templates, including
-  Windows after the move from i440fx to q35.
-- Userspace forwarding between two taps is fast enough (target: at least
-  1 Gbit/s between two VMs).
-- The Incus NoCloud seed disk (`source=cloud-init:config`) sets the user and
-  password on Kali, and on Windows through cloudbase-init's NoCloud service.
-- An e1000 NIC can be attached with a `raw.qemu` override and still appear as a
-  tap `labnet` can use.
-- A certificate restricted to one Incus project is enough for everything the
-  backend does.
+**Decision: go.** Every belief holds or has a working replacement. Two
+findings change the design: the host kernel path and the macvlan gap, both
+under [Security](#security).
+
+| Belief | Result | What was found |
+| --- | --- | --- |
+| A `nictype=p2p` tap, attached to nothing, usable with `AF_PACKET` | **Verified**, with two changes | The tap has no master, no IPv4 address and `vnet_hdr` on. The device needs `mtu=1500` set explicitly, or Incus 6.0.4 fails to start it (`ip link set mtu 0`). A reboot inside the guest takes the tap link-down (`ENETDOWN`). `incus restart` deletes and recreates it with a new ifindex (`ENXIO` on the old socket), so `labnet` must re-attach by name |
+| `security.csm=true` boots the templates on q35 | **Verified** | Kali, Windows 7 and Windows 10 all boot on q35 with SeaBIOS. All three moved from i440fx without a guest change, apart from Windows 7's driver conversion below |
+| Userspace forwarding of at least 1 Gbit/s | **Verified, by a wide margin** | 15 to 21 Gbit/s between two VMs, at about 65 % of one core, with `PACKET_VNET_HDR` on both sockets. Without the vnet header it reaches about 5 Gbit/s only if guests turn off checksum offload. With offload on, TCP fails at the handshake. See [Performance](#performance) |
+| NoCloud sets user and password | **Verified for Linux; changed for Windows** | Kali's hostname, user `user`, password and static address all applied from `cloud-init.user-data` and `cloud-init.network-config`. No production Windows template uses cloud-init: both log in with fixed `knf` credentials. cloudbase-init only matters if random passwords are extended to Windows |
+| e1000 through a `raw.qemu` override | **Changed: not needed** | The only e1000 template is Windows 7 (9001), which also uses a SATA disk. Incus cannot do either: disks are virtio-scsi, virtio-blk, NVMe or USB, and NICs are virtio only. The template already had virtio drivers, so `virt-v2v` made them boot-start in under a minute. After that it boots on virtio-scsi and virtio-net, takes a DHCP lease and answers RDP |
+| A certificate restricted to one project is enough | **Verified, with a gap** | The restricted certificate imported images and created, configured, started, restarted, `exec`ed into and deleted VMs, all in a `restricted=true` project. It is refused `raw.qemu`, disks outside the pool, other projects and server settings. But p2p NICs need `restricted.devices.nic=allow`, which also allows a macvlan NIC on the host's uplink |
+
+Other findings, for stage 4 and the template migration:
+
+- **Proxmox template disks are deactivated.** Base volumes carry the
+  activation-skip flag, so `pvesm path` points at a device node that does not
+  exist. `scripts/dev-remote.sh export-disk` activates the volume for the read
+  and deactivates it afterwards. At about 46 MB/s, 9000 took 12 minutes and
+  9004 took 33 minutes.
+- **Real data is small.** Kali holds 15 GiB of its 32 GiB (7.1 GiB after ZFS lz4
+  compression), Windows 7 holds 8 GiB of 32 GiB, and Windows 10 is 13.9 GiB of
+  50 GiB after compression. Each Incus image is stored twice, as the uploaded
+  file and as the unpacked volume.
+- **`virt-v2v` on Debian cannot convert Windows on its own.** It needs
+  `rhsrvany.exe` in `/usr/share/virt-tools`, which Debian does not ship. Fedora's
+  `mingw32-srvany` package has it. Use virtio-win 0.1.173, the last release with
+  Windows 7 drivers.
+- **Incus on Debian needs `genisoimage`** for the cloud-init seed. Nothing pulls
+  it in.
+- **The workstation's SeaBIOS failed, not Incus's.** On QEMU 11.1 the scratch VM
+  itself reset at the GRUB handover and had to boot with UEFI. Incus's own
+  SeaBIOS boots were unaffected.
+- **Not tested:** OpenVAS (9002), which has the same configuration as Kali and
+  no cloud-init, and throughput under Hyper-V (stage 5).
 
 ## Open questions
 
-- **Which templates use e1000, and why?** If they can take virtio drivers, the
-  override is not needed.
+- **How to close the macvlan gap.** The backend's certificate needs
+  `restricted.devices.nic=allow` for p2p NICs, which also allows macvlan onto the
+  host's uplink. Options: a profile-only NIC the backend cannot change, an
+  Incus patch that adds a p2p-only restriction, or a check in the backend's Incus
+  client (which only helps until the backend is compromised).
 - **Should DNS follow the allowlist?** Today any name resolves. Answering only
   allowlisted names would close DNS as a tunnelling channel, but would break
   tools that resolve names they never connect to.
