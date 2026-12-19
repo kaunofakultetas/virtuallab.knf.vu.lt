@@ -17,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"sync"
 	"sync/atomic"
 )
@@ -26,24 +27,40 @@ const (
 	maxPolicyBytes  = 4 << 20
 	maxSessionPorts = 4
 	accessSlot      = 255
+	maxDomains      = 500
 )
 
-var tapName = regexp.MustCompile(`^lnt-[a-z0-9]{1,11}$`)
+var (
+	tapName  = regexp.MustCompile(`^lnt-[a-z0-9]{1,11}$`)
+	dnsLabel = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
+)
 
 // Wire format, version 1. Unknown fields are rejected so a misspelt flag can
 // never be read silently as false.
 type wirePolicy struct {
-	Version    int         `json:"version"`
-	Generation int64       `json:"generation"`
-	Groups     []wireGroup `json:"groups"`
+	Version    int           `json:"version"`
+	Generation int64         `json:"generation"`
+	Groups     []wireGroup   `json:"groups"`
+	Peerings   []wirePeering `json:"peerings"` // undirected; missing means none
+}
+
+type wirePeering struct {
+	A int64 `json:"group_a_id"`
+	B int64 `json:"group_b_id"`
 }
 
 type wireGroup struct {
-	ID             int64    `json:"id"`
-	Slot           int      `json:"slot"`
-	AllowSameGroup bool     `json:"allow_same_group"`
-	AllowSpoofing  bool     `json:"allow_spoofing"`
-	VMs            []wireVM `json:"vms"`
+	ID             int64        `json:"id"`
+	Slot           int          `json:"slot"`
+	AllowSameGroup bool         `json:"allow_same_group"`
+	AllowSpoofing  bool         `json:"allow_spoofing"`
+	AllowedDomains []wireDomain `json:"allowed_domains"` // missing means no web access
+	VMs            []wireVM     `json:"vms"`
+}
+
+type wireDomain struct {
+	Domain            string `json:"domain"`
+	IncludeSubdomains bool   `json:"include_subdomains"`
 }
 
 type wireVM struct {
@@ -70,6 +87,8 @@ type Group struct {
 	Gateway        [4]byte
 	AllowSameGroup bool
 	AllowSpoofing  bool
+	Domains        map[string]bool // allowlisted name -> subdomains included
+	Peers          map[int64]bool  // group IDs this group may route to
 	VMs            []*VM
 	ByMAC          map[[6]byte]*VM
 }
@@ -123,7 +142,21 @@ func parsePolicy(raw []byte) (*Policy, error) {
 			Gateway:        [4]byte{10, 200, uint8(wg.Slot), 1},
 			AllowSameGroup: wg.AllowSameGroup,
 			AllowSpoofing:  wg.AllowSpoofing,
+			Domains:        map[string]bool{},
+			Peers:          map[int64]bool{},
 			ByMAC:          map[[6]byte]*VM{},
+		}
+		if len(wg.AllowedDomains) > maxDomains {
+			return nil, fmt.Errorf("%s: %d allowed domains, at most %d", where, len(wg.AllowedDomains), maxDomains)
+		}
+		for di, d := range wg.AllowedDomains {
+			if !validName(d.Domain) {
+				return nil, fmt.Errorf("%s.allowed_domains[%d]: %q is not a lower-case host name", where, di, d.Domain)
+			}
+			if _, dup := g.Domains[d.Domain]; dup {
+				return nil, fmt.Errorf("%s.allowed_domains[%d]: %s listed twice", where, di, d.Domain)
+			}
+			g.Domains[d.Domain] = d.IncludeSubdomains
 		}
 		for vi, wv := range wg.VMs {
 			vm, err := parseVM(g, wv)
@@ -144,7 +177,60 @@ func parsePolicy(raw []byte) (*Policy, error) {
 		}
 		p.Groups = append(p.Groups, g)
 	}
+	byID := map[int64]*Group{}
+	for _, g := range p.Groups {
+		byID[g.ID] = g
+	}
+	for i, wp := range w.Peerings {
+		a, b := byID[wp.A], byID[wp.B]
+		switch {
+		case a == nil || b == nil:
+			return nil, fmt.Errorf("peerings[%d]: unknown group", i)
+		case a == b:
+			return nil, fmt.Errorf("peerings[%d]: group %d peered with itself", i, wp.A)
+		case a.Peers[b.ID]:
+			return nil, fmt.Errorf("peerings[%d]: groups %d and %d peered twice", i, wp.A, wp.B)
+		}
+		a.Peers[b.ID], b.Peers[a.ID] = true, true
+	}
 	return p, nil
+}
+
+// A host name as the allowlist stores it, and the only kind the proxy will
+// look up: lower case, at least two labels, letters, digits and inner
+// hyphens, and a last label that is not all digits (so never an IPv4
+// address). The same rules as the backend's allowlist validation.
+func validName(s string) bool {
+	if len(s) > 253 {
+		return false
+	}
+	labels := strings.Split(s, ".")
+	if len(labels) < 2 {
+		return false
+	}
+	for _, l := range labels {
+		if !dnsLabel.MatchString(l) {
+			return false
+		}
+	}
+	return strings.Trim(labels[len(labels)-1], "0123456789") != ""
+}
+
+// Whether the group's allowlist covers name, like Squid's dstdomain: an
+// entry matches itself, and with subdomains also every name ending in
+// "."+entry. Matching walks dot boundaries, so evilexample.com never matches
+// example.com.
+func (g *Group) allows(name string) bool {
+	if _, ok := g.Domains[name]; ok {
+		return true
+	}
+	for i := strings.IndexByte(name, '.'); i >= 0; i = strings.IndexByte(name, '.') {
+		name = name[i+1:]
+		if g.Domains[name] {
+			return true
+		}
+	}
+	return false
 }
 
 func parseVM(g *Group, w wireVM) (*VM, error) {

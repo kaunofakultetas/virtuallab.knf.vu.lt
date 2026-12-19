@@ -153,6 +153,58 @@ func TestCrossGroup(t *testing.T) {
 	e.expectBlocked(t, "the internet", "lnt-a", "lab-egress-denied", pingProbe(a, ip("1.1.1.1"), nil))
 }
 
+// ---- peering -------------------------------------------------------------------
+
+// Groups 1 and 2 peered: routed both ways, any protocol, regardless of
+// allow_same_group; nothing else opens.
+func peeredGroups() []groupSpec {
+	g := standardGroups()
+	g[0].peers, g[1].peers = []int{2}, []int{1}
+	return g
+}
+
+func TestPeering(t *testing.T) {
+	e := start(t, options{}, peeredGroups()...)
+	a, c, d, e3 := e.VM("a"), e.VM("c"), e.VM("d"), e.VM("e")
+	e.expectReach(t, "tcp a->c", tcpProbe(a, c, c.IP, 8080, 0))
+	e.expectReach(t, "tcp c->a", tcpProbe(c, a, a.IP, 8080, 0))
+	e.expectReach(t, "udp a->c", udpProbe(a, c, 5353))
+	e.expectReach(t, "icmp c->a", pingProbe(c, a.IP, nil))
+	e.expectBlocked(t, "c->d: same-group off still holds", "lnt-c", "same-group-denied", tcpProbe(c, d, d.IP, 8080, 0))
+	e.expectBlocked(t, "a->peer's gateway", "lnt-a", "cross-group-denied", pingProbe(a, ip("10.200.6.1"), nil))
+	e.expectBlocked(t, "a->unpeered group", "lnt-a", "cross-group-denied", tcpProbe(a, e3, e3.IP, 8080, 0))
+	e.expectBlocked(t, "unpeered group->a", "lnt-e", "cross-group-denied", tcpProbe(e3, a, a.IP, 8080, 0))
+}
+
+// Removing a peering cuts an established connection on its next packet.
+func TestPeeringRemoved(t *testing.T) {
+	e := start(t, options{}, peeredGroups()...)
+	a, c := e.VM("a"), e.VM("c")
+	ln, err := listenTCP(c, 9000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	conn, err := dialTCP(a, c.IP, 9000, 0, 2*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if err := echo(conn, []byte("before"), 2*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if code := e.put(standardGroups()...); code != http.StatusOK {
+		t.Fatalf("PUT: %d", code)
+	}
+	before := e.drops("lnt-a", "cross-group-denied")
+	if err := echo(conn, []byte("after"), 700*time.Millisecond); err == nil {
+		t.Fatal("the established connection survived removing the peering")
+	}
+	if e.drops("lnt-a", "cross-group-denied") <= before {
+		t.Fatal("cross-group-denied did not rise")
+	}
+}
+
 // ---- spoofing, profile flag off ----------------------------------------------
 
 func TestSpoofingOff(t *testing.T) {

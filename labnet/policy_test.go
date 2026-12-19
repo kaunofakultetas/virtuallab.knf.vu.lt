@@ -23,6 +23,57 @@ func TestGoldenSnapshot(t *testing.T) {
 	if p.Generation != 4711 || vm == nil || vm.IP != [4]byte{10, 200, 5, 25} || !vm.hasPort(22) || vm.Group.Gateway != [4]byte{10, 200, 5, 1} {
 		t.Fatalf("parsed %+v", p)
 	}
+	g := vm.Group
+	if !g.allows("deb.debian.org") || g.allows("security.deb.debian.org") || !g.allows("http.kali.org") || !g.Peers[13] || !p.Groups[1].Peers[12] {
+		t.Fatalf("allowlist or peering not parsed: %+v %+v", g.Domains, g.Peers)
+	}
+}
+
+func TestAllows(t *testing.T) {
+	g := &Group{Domains: map[string]bool{"example.com": true, "exact.org": false}}
+	for name, want := range map[string]bool{
+		"example.com":      true,
+		"a.example.com":    true,
+		"a.b.example.com":  true,
+		"evilexample.com":  false,
+		"example.com.evil": false,
+		"com":              false,
+		"exact.org":        true,
+		"www.exact.org":    false,
+		"other.test":       false,
+		"":                 false,
+	} {
+		if g.allows(name) != want {
+			t.Errorf("allows(%q) = %v", name, !want)
+		}
+	}
+}
+
+func TestValidName(t *testing.T) {
+	for name, want := range map[string]bool{
+		"example.com":                    true,
+		"a-b.c0.io":                      true,
+		"xn--bcher-kva.example":          true,
+		"Example.com":                    false,
+		"example":                        false,
+		"1.2.3.4":                        false,
+		"a.123":                          false,
+		".example.com":                   false,
+		"example.com.":                   false,
+		"a..b":                           false,
+		"*.example.com":                  false,
+		"-a.com":                         false,
+		"a-.com":                         false,
+		"a_b.com":                        false,
+		"a b.com":                        false,
+		"a.com:443":                      false,
+		strings.Repeat("a", 64) + ".com": false,
+		strings.Repeat(strings.Repeat("a", 63)+".", 4) + "c": false, // 257 bytes
+	} {
+		if validName(name) != want {
+			t.Errorf("validName(%q) = %v", name, !want)
+		}
+	}
 }
 
 func TestPolicyRejects(t *testing.T) {
@@ -34,6 +85,17 @@ func TestPolicyRejects(t *testing.T) {
 		t.Fatalf("the base case is rejected: %v", err)
 	}
 	with := func(old, new string) string { return vm(strings.Replace(ok, old, new, 1)) }
+	domains := func(list string) string {
+		return strings.Replace(vm(ok), `"allow_spoofing":false,`, `"allow_spoofing":false,"allowed_domains":[`+list+`],`, 1)
+	}
+	twoGroups := `{"version":1,"generation":1,"groups":[{"id":1,"slot":5,"allow_same_group":true,"allow_spoofing":false,"vms":[]},{"id":2,"slot":6,"allow_same_group":true,"allow_spoofing":false,"vms":[]}]`
+	peerings := func(list string) string { return twoGroups + `,"peerings":[` + list + `]}` }
+	if _, err := parsePolicy([]byte(peerings(`{"group_a_id":1,"group_b_id":2}`))); err != nil {
+		t.Fatalf("a valid peering is rejected: %v", err)
+	}
+	if _, err := parsePolicy([]byte(domains(`{"domain":"a.com","include_subdomains":true}`))); err != nil {
+		t.Fatalf("a valid domain is rejected: %v", err)
+	}
 	for name, doc := range map[string]string{
 		"not json":            `{"version":1,`,
 		"trailing data":       vm(ok) + `{}`,
@@ -63,6 +125,19 @@ func TestPolicyRejects(t *testing.T) {
 		"duplicate ip":        vm(ok + `,` + strings.NewReplacer(`lnt-a`, `lnt-b`, `05:0a`, `05:0b`).Replace(ok)),
 		"duplicate group":     `{"version":1,"generation":1,"groups":[{"id":1,"slot":5,"allow_same_group":true,"allow_spoofing":false,"vms":[]},{"id":1,"slot":6,"allow_same_group":true,"allow_spoofing":false,"vms":[]}]}`,
 		"duplicate slot":      `{"version":1,"generation":1,"groups":[{"id":1,"slot":5,"allow_same_group":true,"allow_spoofing":false,"vms":[]},{"id":2,"slot":5,"allow_same_group":true,"allow_spoofing":false,"vms":[]}]}`,
+		"domain upper case":   domains(`{"domain":"Example.com","include_subdomains":true}`),
+		"domain ip":           domains(`{"domain":"1.2.3.4","include_subdomains":false}`),
+		"domain wildcard":     domains(`{"domain":"*.example.com","include_subdomains":false}`),
+		"domain leading dot":  domains(`{"domain":".example.com","include_subdomains":true}`),
+		"domain one label":    domains(`{"domain":"localhost","include_subdomains":false}`),
+		"domain twice":        domains(`{"domain":"a.com","include_subdomains":true},{"domain":"a.com","include_subdomains":false}`),
+		"domain unknown key":  domains(`{"domain":"a.com","include_subdomains":true,"port":443}`),
+		"501 domains":         domains(strings.Repeat(`{"domain":"a.com","include_subdomains":true},`, 500) + `{"domain":"b.com","include_subdomains":true}`),
+		"peer unknown group":  peerings(`{"group_a_id":1,"group_b_id":9}`),
+		"peer itself":         peerings(`{"group_a_id":1,"group_b_id":1}`),
+		"peer twice":          peerings(`{"group_a_id":1,"group_b_id":2},{"group_a_id":1,"group_b_id":2}`),
+		"peer twice reversed": peerings(`{"group_a_id":1,"group_b_id":2},{"group_a_id":2,"group_b_id":1}`),
+		"peer extra field":    peerings(`{"group_a_id":1,"group_b_id":2,"ports":[22]}`),
 	} {
 		t.Run(name, func(t *testing.T) {
 			if _, err := parsePolicy([]byte(doc)); err == nil {

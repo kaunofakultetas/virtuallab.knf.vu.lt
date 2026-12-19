@@ -15,7 +15,7 @@ import (
 // Group 1 (slot 5): same-group on, spoofing off.
 // Group 2 (slot 6): same-group off.
 // Group 3 (slot 7): same-group on, spoofing on.
-// Group 4 (slot 8): a single VM.
+// Group 4 (slot 8): a single VM, peered with groups 1 and 3.
 const fixture = `{"version":1,"generation":7,"groups":[
  {"id":1,"slot":5,"allow_same_group":true,"allow_spoofing":false,"vms":[
   {"id":10,"tap":"lnt-a","mac":"10:66:6a:00:05:0a","ipv4":"10.200.5.10","session_ports":[3389]},
@@ -27,7 +27,8 @@ const fixture = `{"version":1,"generation":7,"groups":[
   {"id":14,"tap":"lnt-e","mac":"10:66:6a:00:07:0e","ipv4":"10.200.7.14","session_ports":[22]},
   {"id":15,"tap":"lnt-f","mac":"10:66:6a:00:07:0f","ipv4":"10.200.7.15","session_ports":[22]}]},
  {"id":4,"slot":8,"allow_same_group":true,"allow_spoofing":false,"vms":[
-  {"id":16,"tap":"lnt-g","mac":"10:66:6a:00:08:10","ipv4":"10.200.8.16","session_ports":[22]}]}]}`
+  {"id":16,"tap":"lnt-g","mac":"10:66:6a:00:08:10","ipv4":"10.200.8.16","session_ports":[22]}]}],
+ "peerings":[{"group_a_id":1,"group_b_id":4},{"group_a_id":3,"group_b_id":4}]}`
 
 func fixturePolicy(t testing.TB) *Policy {
 	p, err := parsePolicy([]byte(fixture))
@@ -45,6 +46,7 @@ var (
 	ipA, ipB   = ft.IP("10.200.5.10"), ft.IP("10.200.5.11")
 	ipC, ipD   = ft.IP("10.200.6.12"), ft.IP("10.200.6.13")
 	ipE, ipF   = ft.IP("10.200.7.14"), ft.IP("10.200.7.15")
+	ipG        = ft.IP("10.200.8.16")
 	gw5, gw7   = ft.IP("10.200.5.1"), ft.IP("10.200.7.1")
 	hostMAC    = ft.MAC("02:aa:bb:cc:dd:ee")
 	noHdr      = make([]byte, vnetHdrLen)
@@ -119,6 +121,16 @@ func decideCases() []decideCase {
 		{name: "cross group via gateway", from: "lnt-a", f: tcpFrame(gwMAC, macA, ipA, ipC, 1, 3389, ft.SYN), want: CrossGroupDenied},
 		{name: "cross group by mac", from: "lnt-a", f: tcpFrame(macC, macA, ipA, ipC, 1, 3389, ft.SYN), want: UnknownDst},
 		{name: "another group's gateway", from: "lnt-a", f: ipFrame(gwMAC, macA, ipA, ft.IP("10.200.6.1"), ft.ProtoICMP, ft.ICMPEcho(8, 1, 1, nil)), want: CrossGroupDenied},
+
+		// Peered groups (1-4 and 3-4): routed both ways, any protocol.
+		{name: "peered tcp", from: "lnt-a", f: tcpFrame(gwMAC, macA, ipA, ipG, 1, 8080, ft.SYN), to: "lnt-g", cost: 1},
+		{name: "peered back", from: "lnt-g", f: ipFrame(gwMAC, macG, ipG, ipA, ft.ProtoUDP, ft.UDP(1, 2, nil)), to: "lnt-a"},
+		{name: "peered icmp", from: "lnt-e", f: ipFrame(gwMAC, macE, ipE, ipG, ft.ProtoICMP, ft.ICMPEcho(8, 1, 1, nil)), to: "lnt-g"},
+		{name: "peer's gateway", from: "lnt-a", f: ipFrame(gwMAC, macA, ipA, ft.IP("10.200.8.1"), ft.ProtoICMP, ft.ICMPEcho(8, 1, 1, nil)), want: CrossGroupDenied},
+		{name: "peer's unassigned address", from: "lnt-a", f: tcpFrame(gwMAC, macA, ipA, ft.IP("10.200.8.99"), 1, 22, ft.SYN), want: CrossGroupDenied},
+		{name: "peering is not transitive", from: "lnt-a", f: tcpFrame(gwMAC, macA, ipA, ipE, 1, 22, ft.SYN), want: CrossGroupDenied},
+		{name: "spoofed source to a peer", from: "lnt-e", f: tcpFrame(gwMAC, macE, ft.IP("10.200.7.99"), ipG, 1, 22, ft.SYN), want: SpoofIP},
+		{name: "peered gso", from: "lnt-a", hdr: ft.VnetHdr(vnetNeedsCsum, gsoTCPv4, 54, 1448, 34, 16), f: ipFrame(gwMAC, macA, ipA, ipG, ft.ProtoTCP, ft.TCP(40000, 22, ft.ACK, make([]byte, 3000))), to: "lnt-g", cost: 3},
 		{name: "internet", from: "lnt-a", f: tcpFrame(gwMAC, macA, ipA, ft.IP("8.8.8.8"), 1, 443, ft.SYN), want: LabEgressDenied},
 
 		// Spoofing, profile spoofing off.
@@ -305,6 +317,9 @@ func FuzzDecide(f *testing.F) {
 		forwards := a.To != nil || a.Flood != nil || a.ToAccess
 		if forwards && !fromAccess && !bytes.Equal(frame[6:12], macA[:]) {
 			t.Fatalf("forwarded a frame with source %x from lnt-a", frame[6:12])
+		}
+		if src := p.ByTap["lnt-a"].Group; !fromAccess && a.To != nil && a.To.Group != src && !src.Peers[a.To.Group.ID] {
+			t.Fatalf("forwarded from group %d to unpeered group %d", src.ID, a.To.Group.ID)
 		}
 		if a.Reply != nil && len(a.Reply) > maxFrame {
 			t.Fatalf("generated a %d-byte reply", len(a.Reply))

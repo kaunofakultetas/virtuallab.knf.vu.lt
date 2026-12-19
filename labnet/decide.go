@@ -115,7 +115,7 @@ func decide(p *Policy, from string, hdr, f []byte) Action {
 	case etherARP:
 		return arpFromVM(vm, in, e, f)
 	case etherIPv4:
-		return ipFromVM(vm, in, e, f)
+		return ipFromVM(p, vm, in, e, f)
 	}
 	return drop(NotIPv4)
 }
@@ -148,7 +148,7 @@ func arpFromVM(vm *VM, in vnetHdr, e ethHdr, f []byte) Action {
 	return switchFrame(vm, e, vnetHdr{}, 1)
 }
 
-func ipFromVM(vm *VM, in vnetHdr, e ethHdr, f []byte) Action {
+func ipFromVM(p *Policy, vm *VM, in vnetHdr, e ethHdr, f []byte) Action {
 	h, ok := parseIPv4(f, in.gso() != gsoNone)
 	if !ok {
 		return drop(Malformed)
@@ -172,7 +172,7 @@ func ipFromVM(vm *VM, in vnetHdr, e ethHdr, f []byte) Action {
 		}
 	}
 	if e.dst == gwMAC {
-		return routeFromVM(vm, h, out, segs)
+		return routeFromVM(p, vm, h, out, segs)
 	}
 	if !g.AllowSameGroup {
 		return drop(SameGroupDenied)
@@ -183,7 +183,7 @@ func ipFromVM(vm *VM, in vnetHdr, e ethHdr, f []byte) Action {
 	return switchFrame(vm, e, out, segs)
 }
 
-func routeFromVM(vm *VM, h ip4Hdr, out vnetHdr, segs int) Action {
+func routeFromVM(p *Policy, vm *VM, h ip4Hdr, out vnetHdr, segs int) Action {
 	g := vm.Group
 	switch {
 	case !srcOK(vm, h.src, false):
@@ -205,7 +205,13 @@ func routeFromVM(vm *VM, h ip4Hdr, out vnetHdr, segs int) Action {
 		}
 		return drop(AccessDenied)
 	case h.dst[0] == 10 && h.dst[1] == 200:
-		return drop(CrossGroupDenied) // stage 2: the peering check goes here
+		// Another group: routed only while the two groups are peered. The
+		// check runs on every packet, so removing a peering cuts open flows.
+		// A peer's gateway address is not a VM, so it stays unreachable.
+		if dst := p.ByIP[h.dst]; dst != nil && g.Peers[dst.Group.ID] {
+			return Action{To: dst, Routed: true, Hdr: out, Cost: segs}
+		}
+		return drop(CrossGroupDenied)
 	}
 	return drop(LabEgressDenied) // stage 2: DNS and the egress proxy go here
 }

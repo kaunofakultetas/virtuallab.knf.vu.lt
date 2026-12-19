@@ -128,6 +128,8 @@ type groupSpec struct {
 	id, slot            int
 	sameGroup, spoofing bool
 	vms                 []string
+	peers               []int           // group ids this group is peered with
+	domains             map[string]bool // allowlist: name -> include subdomains
 }
 
 func group(id, slot int, sameGroup, spoofing bool, vms ...string) groupSpec {
@@ -498,21 +500,39 @@ func snapshot(gen int64, groups []groupSpec) []byte {
 		IPv4         string `json:"ipv4"`
 		SessionPorts []int  `json:"session_ports"`
 	}
+	type domain struct {
+		Domain            string `json:"domain"`
+		IncludeSubdomains bool   `json:"include_subdomains"`
+	}
 	type grp struct {
-		ID             int  `json:"id"`
-		Slot           int  `json:"slot"`
-		AllowSameGroup bool `json:"allow_same_group"`
-		AllowSpoofing  bool `json:"allow_spoofing"`
-		VMs            []vm `json:"vms"`
+		ID             int      `json:"id"`
+		Slot           int      `json:"slot"`
+		AllowSameGroup bool     `json:"allow_same_group"`
+		AllowSpoofing  bool     `json:"allow_spoofing"`
+		AllowedDomains []domain `json:"allowed_domains"`
+		VMs            []vm     `json:"vms"`
+	}
+	type peering struct {
+		A int `json:"group_a_id"`
+		B int `json:"group_b_id"`
 	}
 	doc := struct {
-		Version    int   `json:"version"`
-		Generation int64 `json:"generation"`
-		Groups     []grp `json:"groups"`
-	}{Version: 1, Generation: gen, Groups: []grp{}}
+		Version    int       `json:"version"`
+		Generation int64     `json:"generation"`
+		Groups     []grp     `json:"groups"`
+		Peerings   []peering `json:"peerings"`
+	}{Version: 1, Generation: gen, Groups: []grp{}, Peerings: []peering{}}
 	id := 100
 	for _, g := range groups {
-		out := grp{ID: g.id, Slot: g.slot, AllowSameGroup: g.sameGroup, AllowSpoofing: g.spoofing, VMs: []vm{}}
+		out := grp{ID: g.id, Slot: g.slot, AllowSameGroup: g.sameGroup, AllowSpoofing: g.spoofing, AllowedDomains: []domain{}, VMs: []vm{}}
+		for name, sub := range g.domains {
+			out.AllowedDomains = append(out.AllowedDomains, domain{name, sub})
+		}
+		for _, p := range g.peers {
+			if g.id < p { // each pair once
+				doc.Peerings = append(doc.Peerings, peering{g.id, p})
+			}
+		}
 		for i, name := range g.vms {
 			mac, ip := vmAddr(g.slot, i)
 			id++

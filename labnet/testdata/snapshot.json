@@ -7,15 +7,41 @@
       "slot": 5,
       "allow_same_group": true,
       "allow_spoofing": false,
+      "allowed_domains": [
+        {
+          "domain": "deb.debian.org",
+          "include_subdomains": false
+        },
+        {
+          "domain": "kali.org",
+          "include_subdomains": true
+        }
+      ],
       "vms": [
         {
           "id": 301,
           "tap": "lnt-k3j9x0q2ab1",
           "mac": "10:66:6a:00:01:2d",
           "ipv4": "10.200.5.25",
-          "session_ports": [22]
+          "session_ports": [
+            22
+          ]
         }
       ]
+    },
+    {
+      "id": 13,
+      "slot": 6,
+      "allow_same_group": false,
+      "allow_spoofing": false,
+      "allowed_domains": [],
+      "vms": []
+    }
+  ],
+  "peerings": [
+    {
+      "group_a_id": 12,
+      "group_b_id": 13
     }
   ]
 }
