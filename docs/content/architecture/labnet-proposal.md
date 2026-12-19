@@ -296,7 +296,10 @@ Access address `10.200.255.2/30` and routes `10.200.0.0/16` through `labnet`'s
 router address `10.200.255.1`. Slot 255 is reserved for it, so no group can use
 `10.200.255.0/24`. The clients that need the network, `vm-web-proxy` and the
 SSH terminal bridge, sit on their own Docker network, `lab-access`, created
-with the bridge name `br-lab-access`.
+with the bridge name `br-lab-access`. `labnet` learns the host's MAC on
+`labnet-access` from the frames the host sends there rather than once at
+creation, because systemd-udevd replaces a new interface's MAC moments after it
+is created (found when stage 1 ran on real Incus taps).
 
 Inside `labnet`, Access may reach a VM only on that VM's session ports, plus
 ICMP echo. From a VM, `labnet` passes only TCP *from* a session port with ACK

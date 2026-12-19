@@ -59,7 +59,7 @@ func configureAccess(p *port) error {
 		return err
 	}
 	p.ifindex = link.Attrs().Index
-	copy(p.peerMAC[:], link.Attrs().HardwareAddr)
+	p.setPeer(link.Attrs().HardwareAddr) // until the host's first frame says otherwise
 	// IPv6 has no place here; an IPv4-only host has no such sysctl.
 	if err := os.WriteFile("/proc/sys/net/ipv6/conf/"+accessName+"/disable_ipv6", []byte("1"), 0); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("%s: disable IPv6: %w", accessName, err)

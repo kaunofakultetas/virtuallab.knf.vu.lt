@@ -22,8 +22,8 @@ type port struct {
 	ifindex int
 	f       *os.File
 	rc      syscall.RawConn
-	tun     bool    // labnet-access: plain read/write on the tun fd
-	peerMAC [6]byte // labnet-access: the host's MAC on the link
+	tun     bool          // labnet-access: plain read/write on the tun fd
+	peer    atomic.Uint64 // labnet-access: the host's MAC on the link, see setPeer
 
 	rx, tx  atomic.Uint64
 	drops   [nReasons]atomic.Uint64
@@ -33,6 +33,23 @@ type port struct {
 }
 
 func (p *port) count(r Reason) { p.drops[r].Add(1) }
+
+// The host's MAC on labnet-access. It is learned from every frame the host
+// sends there, not read once at creation: systemd-udevd's default
+// MACAddressPolicy=persistent replaces a new interface's MAC moments after
+// labnet creates it. Only the host's kernel sends on labnet-access.
+func (p *port) setPeer(mac []byte) {
+	var b [8]byte
+	copy(b[:6], mac)
+	p.peer.Store(binary.LittleEndian.Uint64(b[:]))
+}
+
+func (p *port) peerMAC() (mac [6]byte) {
+	var b [8]byte
+	binary.LittleEndian.PutUint64(b[:], p.peer.Load())
+	copy(mac[:], b[:6])
+	return mac
+}
 
 func htons(v uint16) uint16 { return v<<8 | v>>8 }
 

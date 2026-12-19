@@ -164,6 +164,9 @@ func (d *daemon) handle(p *port, buf []byte, n int, vlan bool) {
 		return
 	}
 	frame := buf[vnetHdrLen:n]
+	if p.tun {
+		p.setPeer(frame[6:12])
+	}
 	a := decide(d.store.cur.Load(), p.name, buf[:vnetHdrLen], frame)
 	if a.Drop != Forward {
 		p.count(a.Drop)
@@ -184,7 +187,8 @@ func (d *daemon) handle(p *port, buf []byte, n int, vlan bool) {
 	ports := *d.ports.Load()
 	switch {
 	case a.ToAccess:
-		copy(frame[0:6], d.access.peerMAC[:])
+		mac := d.access.peerMAC()
+		copy(frame[0:6], mac[:])
 		d.access.write(buf[:n])
 	case a.To != nil:
 		if a.Routed {

@@ -627,3 +627,21 @@ func TestStoppedLabnetLeaksNothing(t *testing.T) {
 		t.Fatalf("10.200/16 routes through ifindex %d with labnet stopped", routes[0].LinkIndex)
 	}
 }
+
+// systemd-udevd (MACAddressPolicy=persistent) replaces a new interface's MAC
+// moments after labnet creates labnet-access. Replies must follow the host's
+// current MAC, not the one labnet saw at creation.
+func TestAccessHostMACChanges(t *testing.T) {
+	e := start(t, options{}, standardGroups()...)
+	a := e.VM("a")
+	e.expectReach(t, "access -> a before the change", tcpProbe(e.Access, a, a.IP, sessionPort, 0))
+	l, err := netlink.LinkByName(accessPort)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := netlink.LinkSetHardwareAddr(l, net.HardwareAddr{0x02, 0x42, 0x13, 0x37, 0x00, 0x01}); err != nil {
+		t.Fatal(err)
+	}
+	e.expectReach(t, "access -> a after the host's MAC changed", tcpProbe(e.Access, a, a.IP, sessionPort, 0))
+	e.expectReach(t, "access pings a after the change", pingProbe(e.Access, a.IP, nil))
+}
