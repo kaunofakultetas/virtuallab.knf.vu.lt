@@ -1,0 +1,67 @@
+# Tests on every push and pull request: labnet (unit tests, fuzz seeds and
+# the namespace isolation suite), the backend (type-check and tests) and the
+# frontend (lint and build). Nothing here deploys anything.
+
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  labnet:
+    # Pinned: the user-namespace sysctl below is specific to Ubuntu 24.04.
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: labnet
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: labnet/go.mod
+          cache-dependency-path: labnet/go.sum
+      # The namespace suite loads host-guard.nft, and needs unprivileged
+      # user namespaces, which Ubuntu 24.04 restricts through AppArmor.
+      - run: sudo apt-get install -y --no-install-recommends nftables
+      - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - run: go vet ./...
+      - run: go test -race ./...
+        env:
+          # A skipped namespace suite fails the job instead of passing it.
+          LABNET_REQUIRE_NETNS: "1"
+
+  backend:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 25 # as backend/Dockerfile
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+      - run: npm ci
+      - run: npm run typecheck-scripts # covers src/** and scripts/**
+      - run: npm test
+
+  frontend:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: vite
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22 # as endpoint/Dockerfile, which builds the SPA
+          cache: npm
+          cache-dependency-path: vite/package-lock.json
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run build
