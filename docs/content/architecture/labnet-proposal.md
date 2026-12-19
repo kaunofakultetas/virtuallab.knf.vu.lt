@@ -537,7 +537,7 @@ runs the preflight.
 | --- | --- |
 | Preflight | Checks `/dev/kvm` (nested virtualization), RAM, that the pool disk is empty, DNS for the domain |
 | Packages | Installs Docker, Incus and `genisoimage` from the Debian repositories. Incus needs `genisoimage` for cloud-init seeds, and nothing else pulls it in |
-| Incus | `incus admin init --preseed`: `core.https_address` on loopback, a ZFS pool on the pool disk with `storage.images_volume` on it, a `restricted=true` `lab` project with `restricted.devices.nic=allow` and `restricted.networks.access=none` (see [Security](#security)), the `lab` and `legacy-bios` profiles, no managed network. Every p2p NIC sets `mtu=1500` |
+| Incus | `incus admin init --preseed`: `core.https_address` on loopback, a ZFS pool on the pool disk with `storage.images_volume` on it, a `restricted=true` `lab` project with `restricted.devices.nic=allow` and `restricted.networks.access=none` (see [Security](#security)), no managed network. The backend builds every device itself (root disk, the p2p NIC with `mtu=1500`, the cloud-init seed disk) and sets boot firmware per VM from the image's `firmware` property |
 | Backend credentials | Creates a TLS client certificate restricted to the `lab` project and adds it to the Incus trust store |
 | Secrets | Generates `.env` with random secrets if it does not exist |
 | Host guard | Loads `labnet/host-guard.nft` and adds the `unreachable 10.200.0.0/16` fallback route. Sets `arp_ignore=1` and `arp_announce=2` |
@@ -569,7 +569,8 @@ What disappears from today's setup:
 Three smaller pieces complete the picture:
 
 - **Templates:** `scripts/import-template.sh disk.qcow2 <name> [--legacy-bios]`
-  wraps the metadata and `incus image import`. The admin UI's template form
+  wraps the metadata (`firmware: legacy-bios` among the image properties) and
+  `incus image import`. The admin UI's template form
   lists Incus images to pick from instead of asking for a typed ID.
 - **Backup and restore:** `scripts/backup.sh` writes a Postgres dump and
   `incus image export` for each template to one
@@ -596,11 +597,11 @@ Production has four templates:
 | Difference | In Incus | What to do |
 | --- | --- | --- |
 | Disk format | Needs a qcow2 image | Stream the volume with `dev-remote.sh export-disk`, which activates the deactivated base volume for the read |
-| Legacy BIOS | VMs boot UEFI by default | The `legacy-bios` profile sets `security.csm=true` and `security.secureboot=false`. No guest change |
+| Legacy BIOS | VMs boot UEFI by default | The image property `firmware: legacy-bios` makes the backend set `security.csm=true` and `security.secureboot=false` on each VM. No guest change |
 | Machine type | Always q35 | Nothing. Kali, Windows 7 and Windows 10 all moved from i440fx without a guest change |
 | Disk bus | VirtIO SCSI, virtio-blk, NVMe or USB; no SATA | Nothing for virtio-scsi templates. Windows 7 goes through `virt-v2v` |
 | NIC model | virtio only | Nothing. Windows 7's existing virtio drivers take over after `virt-v2v` |
-| Cloud-init | NoCloud seed disk | Linux works as it is. The Windows templates do not use it today |
+| Cloud-init | NoCloud seed disk | Linux works, given two things the backend now always sends (stage 3b): a `cloud-init:config` disk, without which a VM's cloud-init finds no datasource, and a network-config that asks for DHCP on the NIC's MAC, without which the Kali image came back up on a static address left from Proxmox. The Windows templates do not use it today |
 | Guest-agent IP discovery | Not needed | `labnet` assigns the address |
 
 Steps:
@@ -618,8 +619,11 @@ Steps:
    That needs `rhsrvany.exe` in `/usr/share/virt-tools`; see
    [Stage 0 results](#stage-0-results).
 3. **Import** with `scripts/import-template.sh`.
-4. **Schema.** `templates.proxmox_id` becomes an Incus image alias plus a
-   firmware flag. `nic_model` is dropped.
+4. **Schema** (done in 3b). `templates.proxmox_id` became `templates.image`,
+   the Incus image alias; migration 003 maps the four production VMIDs to the
+   `v2-templates` names, which are the aliases to import under. Each template
+   also has `cpu` and `memory_mib` (2 and 4096 by default). Firmware comes
+   from the image's `firmware` property. `nic_model` is dropped.
 5. **Test each template:** it boots, gets its address from `labnet`, the
    cloud-init user and password apply where used, and its console, SSH
    terminal or web UI works.
@@ -634,7 +638,7 @@ need cloudbase-init with `NoCloudConfigDriveService` and `UserDataPlugin`.
 | Almost all of `backend/src/network/`: renderers, appliers, observers, drift reconciler, reconciliation attempts | Lab profiles, allowlists, peerings and their admin UI | New `labnet/`: one Go module, one static binary, one container image |
 | `infra/access/`, `infra/gateway/`, `infra/opentofu/` | `network_groups` lifecycle and the subnet slot | `backend/src/proxmox/` becomes a much smaller Incus client |
 | `scripts/setup-proxmox-host-network.sh`, `install-forced-commands.sh`, `manage-lxc-workload.sh` | `runUpdateThisStack.sh`, the Compose stack, Fluent Bit, the exit proxy | New `install.sh`, `scripts/import-template.sh`, `scripts/backup.sh` |
-| `settings.network.mode` and the `legacy` and `dry-run` paths | Prometheus metrics, with the same drop-counter names | `network_groups` drops `vlan_tag` and `vnet_name`. `instances` gains `mac` and `ipv4` |
+| `settings.network.mode` and the `legacy` and `dry-run` paths | Prometheus metrics, with the same drop-counter names | `network_groups` is an owner, a profile and a slot. `instances` gains `ip_host` and `vm_password`; its address, MAC, tap and Incus name are derived. The `proxmox_*` gauges become `incus_*` gauges |
 | The production-rebuild runbook, Guacamole and `backend/src/guacamole/` | Template build guides | `vm-web-proxy` moves into `docker-compose.yml`. New console and SSH-terminal session routes |
 
 ## Failure modes
@@ -761,11 +765,11 @@ current one keeps running until the switch.
 | **0. Prove the unknowns** (done 2026-12-19: go, see [Stage 0 results](#stage-0-results)) | A throwaway Debian + Incus VM. A 100-line spike that forwards frames between two VM taps with `AF_PACKET`, measured with `iperf`. Export one Kali and one Windows template and boot them with `legacy-bios`. Check cloud-init on both, and one e1000 template | Every stage 0 belief has an answer, and throughput is known. Go or no-go | A scratch VM |
 | **1. `labnet` switch** (done 2026-12-19) | CI workflow. Port table, within-group switching, ARP, DHCP, the Access path, the policy API with its saved snapshot, per-tap rate limits. Namespace test suite | The suite passes for same-group, cross-group, spoofing and Access rows | Laptop and CI only |
 | **2. `labnet` egress** (done 2026-12-19) | DNS, the egress proxy, peering, drop counters, the per-port decision log, fuzzing | The suite covers every row of the isolation table | Laptop and CI only |
-| **3. Backend** (3a done 2026-12-19: Incus client, migrations, policy push) | Incus client in place of the Proxmox client. MAC and address allocation. Snapshot push. Schema changes. Template form lists Incus images. Per-VM traffic view in the admin UI. Delete the mode switch. The stage 3 items from [Improvements bundled with V2](#improvements-bundled-with-v2) | Backend tests pass against a local Incus | The repository |
+| **3. Backend** (3a done 2026-12-19: Incus client, migrations, policy push. 3b done 2026-12-19: VMs on Incus, V1 network and Proxmox deleted, see [Stage 3b results](#stage-3b-results)) | Incus client in place of the Proxmox client. MAC and address allocation. Snapshot push. Schema changes. Template form lists Incus images. Per-VM traffic view in the admin UI. Delete the mode switch. The stage 3 items from [Improvements bundled with V2](#improvements-bundled-with-v2) | Backend tests pass against a local Incus | The repository |
 | **4. Installer** | `install.sh`, the single Compose stack with `labnet` and `vm-web-proxy`, `import-template.sh`, `backup.sh` with its nightly timer, restore | A fresh VM goes from nothing to a student opening a remote desktop with one command | A scratch VM |
 | **5. Development host** | Rebuild `172.16.0.34` with the installer. Import all templates. Run the isolation matrix on real VMs. Soak with real use | A week without a network incident. Every template passes its test | Development |
 | **6. Production cutover** | Prepare Windows templates on the current host and export all templates. Run `install.sh` on a **new Hyper-V VM**. Import templates, restore the Postgres dump, run the isolation matrix. Point DNS at the new VM | The matrix passes and one real class has run | A new production VM |
-| **7. Delete** | Remove the old network code, `infra/access`, `infra/gateway`, `infra/opentofu`, the old scripts and runbook. Rewrite the architecture pages | The diff is mostly deletions | The repository |
+| **7. Delete** | Remove the old runbook and rewrite the architecture pages. (The old network code, `infra/access`, `infra/gateway`, `infra/opentofu` and the old host scripts already went in stage 3b) | The diff is mostly deletions | The repository |
 
 Stages 1 and 2 need nothing from stage 0 except the go decision, so `labnet`
 work can start while templates are being tested. Stage 3 can overlap stage 2.
@@ -784,7 +788,7 @@ same code, so they are done on the same branch.
 | Improvement | Today | In V2 | Stage |
 | --- | --- | --- | --- |
 | **Browser sessions** | Guacamole, with `max-connections-per-user` set to 1 on every connection (`backend/src/guacamole/api.ts:507`), so a second tab is refused | The VM's own console over SPICE through the Incus API for desktops; an xterm.js terminal over real SSH, bridged by the backend through `labnet-access`, for SSH templates; the serial console as a no-network fallback for Linux; `vm-web-proxy` unchanged for web templates. Guacamole is removed. See [Sessions](#sessions) | 3 |
-| **Random VM passwords** | Every VM's login is `user` with the owner's user ID as the password | A random password per VM, stored with the instance and shown to the owner with a copy button on the instance page | 3 |
+| **Random VM passwords** | Every VM's login is `user` with the owner's user ID as the password | A random password per VM, stored with the instance and shown to the owner with a copy button on the instance page. Generated, set through cloud-init and served to the owner in 3b; the copy button is 3c | 3 |
 | **CI** | No workflows. Tests run only when someone remembers | A workflow on every push: backend tests and type-check, frontend lint and build, `labnet` unit tests, fuzz seeds and the namespace suite | 1 |
 | **Frontend tests** | None | A few end-to-end checks: log in, create a VM, open a session, copy the password, admin edits a profile | 3 |
 | **Scheduled backups** | Postgres is dumped only during a deploy | `scripts/backup.sh` runs nightly from a systemd timer and keeps the last 14 days on the host. Nothing is copied off the host | 4 |
@@ -838,6 +842,32 @@ Other findings, for stage 4 and the template migration:
   SeaBIOS boots were unaffected.
 - **Not tested:** OpenVAS (9002), which has the same configuration as Kali and
   no cloud-init, and throughput under Hyper-V (stage 5).
+
+## Stage 3b results
+
+Checked on 2026-12-19 in the scratch VM (Debian 13, Incus 6.0.4, ZFS), with
+`labnet` running and the Kali template imported from `v2-templates`, through
+the backend's own lifecycle code:
+
+- **Create:** 30 seconds for the first VM from an image (Incus unpacks it
+  once), 0.5 seconds after that (a ZFS clone). The VM answered ping about
+  18 seconds after the create returned, took its address `10.200.0.2` from
+  `labnet`'s DHCP, and `user` logged in over SSH with the generated password.
+- **Power, sync and expiry:** stop, start and reboot changed both Incus and
+  the row; the status sync matched Incus; the expiry sweep removed the VM, the
+  row and the group, and `labnet`'s live policy went back to empty.
+- **Two cloud-init findings,** both fixed in the backend: without a
+  `cloud-init:config` disk a VM's cloud-init finds no datasource and ignores
+  the user-data; and once it has one, the Kali image came up on
+  `10.10.10.50`, a static address cached from its Proxmox life, until the
+  backend started sending a network-config with DHCP on the NIC's MAC.
+- **Metrics:** without `incus-agent` in the guest, Incus reports a VM's CPU and
+  memory as 0, so the `incus_*` gauges leave zeros out; disk usage comes from
+  the pool and is real. Host CPU, memory and storage are not readable with the
+  restricted certificate; a node exporter on the host covers them (stage 4).
+- **Ordering:** a create commits the instance's row before its VM exists, so
+  the status sync can remove any lab VM that has no row (a failed create's
+  leftover) without racing a create in progress.
 
 ## Open questions
 
