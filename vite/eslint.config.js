@@ -2,7 +2,8 @@
 //  [*] Tooling — ESLint flat config
 //
 //  The recommended JS/TS/React-hooks/react-refresh stacks
-//  over every .ts/.tsx source, with dist/ ignored. Run with
+//  over every .ts/.tsx source, with dist/ and the vendored
+//  SPICE client ignored. Run with
 //  `npm run lint` (inside the vite container in the stack).
 // -----------------------------------------------------------
 
@@ -14,7 +15,7 @@ import tseslint from 'typescript-eslint'
 import { defineConfig, globalIgnores } from 'eslint/config'
 
 export default defineConfig([
-  globalIgnores(['dist']),
+  globalIgnores(['dist', 'src/lib/spice']), // vendored, see its README
   {
     files: ['**/*.{ts,tsx}'],
     extends: [

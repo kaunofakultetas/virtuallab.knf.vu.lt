@@ -2,8 +2,8 @@
 //  [*] Utils — the metrics poll loop
 //
 //  Refreshes every gauge in metrics.ts that mirrors external
-//  state: Postgres row counts, the lab VMs in Incus, and
-//  Guacamole sessions. The three sources run in parallel and
+//  state: Postgres row counts and the lab VMs in Incus. The
+//  sources run in parallel and
 //  fail independently — one dead source logs a warning and
 //  leaves its gauges stale (visible through the per-source
 //  last-success timestamp) while the others keep updating.
@@ -14,13 +14,9 @@
 // -----------------------------------------------------------
 
 import { incus } from "@/incus";
-import { guacamole } from "@/guacamole";
 import { pool } from "@/utils/db";
 import { logger } from "@/utils/logger";
 import {
-    guacamoleActiveSessions,
-    guacamoleConnectionsTotal,
-    guacamoleUsersTotal,
     metricsPollDurationSeconds,
     metricsPollLastSuccessTimestamp,
     incusUp,
@@ -176,43 +172,10 @@ const pollIncus = async () => {
 
 
 // -----------------------------------------------------------
-// pollGuacamole
-// -----------------------------------------------------------
-//
-// User/connection totals and the live session sum. Uses the
-// cached connection list with forceRefresh, so the poll is
-// what keeps that cache warm for the rest of the app.
-//
-// Used by:
-//   - pollMetrics (below)
-// -----------------------------------------------------------
-
-const pollGuacamole = async () => {
-    const [users, connections] = await Promise.all([
-        guacamole.getUsers(),
-        guacamole.getConnectionCache(true),
-    ]);
-
-    guacamoleUsersTotal.set(Object.keys(users).length);
-    const connList = Object.values(connections);
-    guacamoleConnectionsTotal.set(connList.length);
-    guacamoleActiveSessions.set(
-        connList.reduce((sum, c) => sum + (c.activeConnections ?? 0), 0),
-    );
-};
-
-
-
-
-
-
-
-
-// -----------------------------------------------------------
 // pollMetrics
 // -----------------------------------------------------------
 //
-// One tick of the loop: all three sources in parallel, each
+// One tick of the loop: every source in parallel, each
 // isolated by recordSource. Never rejects.
 //
 // Used by:
@@ -223,6 +186,5 @@ export const pollMetrics = async () => {
     await Promise.all([
         recordSource("postgres", pollPostgres),
         recordSource("incus", pollIncus),
-        recordSource("guacamole", pollGuacamole),
     ]);
 };

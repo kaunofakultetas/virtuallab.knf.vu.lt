@@ -10,9 +10,11 @@
 //  Used by:
 //    - router.tsx — the two template loaders
 //    - pages/admin/Templates.tsx, TemplateDetails.tsx
+//    - components/templates/TemplateFormDialog.tsx — the
+//      connection type labels
 // -----------------------------------------------------------
 
-import type { Template } from "@/types/templates";
+import type { ConnectionType, Template } from "@/types/templates";
 export { getErrorMessage } from "@/utils/errors";
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -138,4 +140,26 @@ export const getResponseMessage = (data: unknown, fallback: string) => {
         }
     }
     return fallback;
+};
+
+
+
+
+
+
+
+
+// -----------------------------------------------------------
+// connectionTypeLabels
+// -----------------------------------------------------------
+//
+// Used by:
+//   - TemplateFormDialog.tsx — the connection type select
+//   - pages/admin/Templates.tsx — the connection column
+// -----------------------------------------------------------
+
+export const connectionTypeLabels: Record<ConnectionType, string> = {
+    console: "Screen (SPICE)",
+    ssh: "SSH terminal",
+    web: "Web UI",
 };

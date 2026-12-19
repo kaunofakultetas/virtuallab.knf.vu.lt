@@ -5,6 +5,13 @@ description: A step-by-step guide to setting up Guacamole for remote desktop acc
 ---
 # Guacamole Setup Guide
 
+:::note This page describes V1
+It documents the production system that still runs on Proxmox. The V2 branch
+has no Guacamole: a VM's screen and serial console come through Incus, and SSH
+templates get a browser terminal (see [the labnet proposal](/architecture/labnet-proposal#sessions)).
+The page is deleted in stage 7.
+:::
+
 ## Download Ubuntu cloud iso (if not downloaded)
 
 On Proxmox host:

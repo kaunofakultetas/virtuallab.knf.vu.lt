@@ -20,12 +20,5 @@
 				proxy {$INCUS_HOST_ADDRESS}:8443
 			}
 		}
-
-		# Guacamole — plain HTTP, no SNI; set GUACAMOLE_URL=http://exit:8080 in .env
-		:8080 {
-			route {
-				proxy 10.10.10.50:8080
-			}
-		}
 	}
 }

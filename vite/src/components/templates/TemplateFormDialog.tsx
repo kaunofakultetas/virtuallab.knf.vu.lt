@@ -3,7 +3,8 @@
 //
 //  The shared form both template admin pages drive:
 //  identity, image and size on top, then connection settings that
-//  swap with the connection type. Credential fields use the
+//  swap with the connection type (console has none). SSH
+//  credential fields use the
 //  three-way mode selects — "creatorId" and "userId" are
 //  placeholders the BACKEND resolves to real IDs when a
 //  session opens; only "custom" stores a literal value.
@@ -31,6 +32,7 @@ import MenuItem from "@mui/material/MenuItem";
 import Divider from "@mui/material/Divider";
 import Typography from "@mui/material/Typography";
 import type { ConnectionType } from "@/types/templates";
+import { connectionTypeLabels } from "@/utils/templates";
 
 export type SshCredentialMode = "creatorId" | "userId" | "custom";
 
@@ -43,11 +45,6 @@ export interface TemplateFormValues {
     description: string;
     visible_to_students: boolean;
     connection_type: ConnectionType;
-    // Guacamole (RDP) config
-    guac_username_mode: SshCredentialMode;
-    guac_username_custom: string;
-    guac_password_mode: SshCredentialMode;
-    guac_password_custom: string;
     // SSH config
     ssh_port: string;
     ssh_username_mode: SshCredentialMode;
@@ -73,11 +70,6 @@ interface TemplateFormDialogProps {
     typeOptions?: string[];
 }
 
-const connectionTypeOptions = [
-    { value: "guacamole", label: "Guacamole (RDP)" },
-    { value: "ssh", label: "SSH (browser terminal)" },
-    { value: "web", label: "Web interface (HTTP/HTTPS)" },
-];
 
 
 
@@ -215,64 +207,12 @@ export function TemplateFormDialog({
                         fullWidth
                         size="small"
                     >
-                        {connectionTypeOptions.map((opt) => (
-                            <MenuItem key={opt.value} value={opt.value}>
-                                {opt.label}
+                        {Object.entries(connectionTypeLabels).map(([value, label]) => (
+                            <MenuItem key={value} value={value}>
+                                {label}
                             </MenuItem>
                         ))}
                     </TextField>
-
-                    {values.connection_type === "guacamole" && (
-                        <>
-                            <TextField
-                                label="RDP username"
-                                value={values.guac_username_mode}
-                                onChange={(e) =>
-                                    onChange({ guac_username_mode: e.target.value as SshCredentialMode })
-                                }
-                                select
-                                fullWidth
-                                size="small"
-                            >
-                                <MenuItem value="creatorId">Machine creator ID</MenuItem>
-                                <MenuItem value="userId">Connecting user ID</MenuItem>
-                                <MenuItem value="custom">Custom</MenuItem>
-                            </TextField>
-                            {values.guac_username_mode === "custom" && (
-                                <TextField
-                                    label="Custom RDP username"
-                                    value={values.guac_username_custom}
-                                    onChange={(e) => onChange({ guac_username_custom: e.target.value })}
-                                    fullWidth
-                                    size="small"
-                                />
-                            )}
-                            <TextField
-                                label="RDP password"
-                                value={values.guac_password_mode}
-                                onChange={(e) =>
-                                    onChange({ guac_password_mode: e.target.value as SshCredentialMode })
-                                }
-                                select
-                                fullWidth
-                                size="small"
-                            >
-                                <MenuItem value="creatorId">Machine creator ID</MenuItem>
-                                <MenuItem value="userId">Connecting user ID</MenuItem>
-                                <MenuItem value="custom">Custom</MenuItem>
-                            </TextField>
-                            {values.guac_password_mode === "custom" && (
-                                <TextField
-                                    label="Custom RDP password"
-                                    value={values.guac_password_custom}
-                                    onChange={(e) => onChange({ guac_password_custom: e.target.value })}
-                                    fullWidth
-                                    size="small"
-                                    type="password"
-                                />
-                            )}
-                        </>
-                    )}
 
                     {values.connection_type === "ssh" && (
                         <>

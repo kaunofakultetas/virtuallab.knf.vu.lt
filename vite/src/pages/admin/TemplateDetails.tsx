@@ -55,11 +55,7 @@ const emptyFormValues: TemplateFormValues = {
     memory_mib: "4096",
     description: "",
     visible_to_students: false,
-    connection_type: "guacamole",
-    guac_username_mode: "creatorId",
-    guac_username_custom: "",
-    guac_password_mode: "creatorId",
-    guac_password_custom: "",
+    connection_type: "console",
     ssh_port: "",
     ssh_username_mode: "userId",
     ssh_username_custom: "",
@@ -103,7 +99,7 @@ export default function TemplateDetails() {
     // placeholder reads back as "custom" with the literal value.
     const openEditDialog = () => {
         const cfg = template.connection_config ?? {};
-        const connType = template.connection_type ?? "guacamole";
+        const connType = template.connection_type ?? "console";
         const detectMode = (v?: string): "creatorId" | "userId" | "custom" =>
             v === "creatorId" || v === "userId" ? v : "custom";
         setEditValues({
@@ -115,10 +111,6 @@ export default function TemplateDetails() {
             description: template.description ?? "",
             visible_to_students: Boolean(template.visible_to_students),
             connection_type: connType,
-            guac_username_mode: connType === "guacamole" ? detectMode(cfg.username) : "creatorId",
-            guac_username_custom: connType === "guacamole" && detectMode(cfg.username) === "custom" ? (cfg.username ?? "") : "",
-            guac_password_mode: connType === "guacamole" ? detectMode(cfg.password) : "creatorId",
-            guac_password_custom: connType === "guacamole" && detectMode(cfg.password) === "custom" ? (cfg.password ?? "") : "",
             ssh_port: connType === "ssh" && cfg.port ? String(cfg.port) : "",
             ssh_username_mode: connType === "ssh" ? detectMode(cfg.username) : "userId",
             ssh_username_custom: connType === "ssh" && detectMode(cfg.username) === "custom" ? (cfg.username ?? "") : "",
@@ -137,10 +129,6 @@ export default function TemplateDetails() {
         const cfg: Record<string, unknown> = {};
         const resolveCredential = (mode: string, custom: string) =>
             mode === "custom" ? custom : mode;
-        if (values.connection_type === "guacamole") {
-            cfg.username = resolveCredential(values.guac_username_mode, values.guac_username_custom);
-            cfg.password = resolveCredential(values.guac_password_mode, values.guac_password_custom);
-        }
         if (values.connection_type === "ssh") {
             cfg.username = resolveCredential(values.ssh_username_mode, values.ssh_username_custom);
             cfg.password = resolveCredential(values.ssh_password_mode, values.ssh_password_custom);

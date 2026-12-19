@@ -29,7 +29,6 @@
 // -----------------------------------------------------------
 
 import { randomBytes } from "node:crypto";
-import { guacamole } from "@/guacamole";
 import { incus, vmConfig } from "@/incus";
 import { incusName, requestSync, syncLabnet, tapName, vmIPv4, vmMAC } from "@/labnet";
 import { Instance } from "@/types/instances";
@@ -81,10 +80,12 @@ const SELECT_INSTANCES = `
            instance.status, instance.created_at, instance.run_until,
            instance.provisioning_started_at, instance.network_group_id, instance.ip_host,
            network_group.slot AS network_group_slot,
-           profile.id AS profile_id, profile.name AS profile_name
+           profile.id AS profile_id, profile.name AS profile_name,
+           template.connection_type
     FROM instances instance
     JOIN network_groups network_group ON network_group.id = instance.network_group_id
-    JOIN lab_profiles profile ON profile.id = network_group.profile_id`;
+    JOIN lab_profiles profile ON profile.id = network_group.profile_id
+    LEFT JOIN templates template ON template.id = instance.template_id`;
 
 type InstanceRow = Omit<Instance, "ipv4" | "vm_password">;
 
@@ -365,30 +366,14 @@ export const Instances = {
     },
 
     // The VM first (an absent one is fine): if that fails, the row stays and
-    // the caller or the sweeper tries again. Then both Guacamole connections
-    // (until stage 3c), the row and, if it was the last, the group.
+    // the caller or the sweeper tries again. Then the row and, if it was the
+    // last, the group.
     deleteInstance: async (instanceId: number): Promise<void> => {
         const instance = await Instances.getById(instanceId);
         if (!instance) throw new InstanceNotFoundError(instanceId);
 
         try {
             await incus().deleteVm(incusName(instanceId));
-
-            // RDP uses the bare instance id as the name, SSH uses "<id>-ssh".
-            for (const guacName of [String(instanceId), `${instanceId}-ssh`]) {
-                try {
-                    const conn = await guacamole.getConnectionSummary(guacName);
-                    if (conn?.identifier) {
-                        await guacamole.deleteConnection(conn.identifier);
-                    }
-                } catch (err) {
-                    logger.warn(
-                        { err, instanceId, guacName },
-                        "Could not delete Guacamole connection (may not exist)",
-                    );
-                }
-            }
-
             await removeRow(instanceId, instance.owner_id, instance.network_group_id);
             vlabInstanceLifecycleTotal.inc({ op: "delete", result: "success" });
         } catch (err) {

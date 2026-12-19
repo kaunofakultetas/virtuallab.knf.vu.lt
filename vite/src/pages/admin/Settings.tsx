@@ -73,16 +73,6 @@ const SETTINGS_META: Record<string, SettingMeta> = {
             "Ceiling on an instance's total life, measured from creation. Renewals cannot push an instance past it.",
         type: "number",
     },
-    "settings.guacamole.parentIdentifier": {
-        label: "Guacamole folder ID",
-        description: "Guacamole parent connection group identifier",
-        type: "string",
-    },
-    "settings.guacamole.requestTimeoutMs": {
-        label: "Guacamole request timeout (ms)",
-        description: "HTTP timeout for Guacamole API calls",
-        type: "number",
-    },
 };
 
 export default function Settings() {

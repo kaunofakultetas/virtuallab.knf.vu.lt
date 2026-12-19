@@ -232,8 +232,8 @@ export default function Privacy() {
                         </P>
                         <BulletList
                             items={[
-                                ["Incus", "Hypervisor that creates and manages virtual machines. Your account key is linked to any VM created for you."],
-                                ["Apache Guacamole", "Browser-based console access to your VM. A Guacamole user account is created under your account key and deleted when your account is removed."],
+                                ["Incus", "Hypervisor that creates and manages virtual machines. Your account key is linked to any VM created for you. The VM's screen and serial console are relayed from Incus to your browser through the backend."],
+                                ["SSH bridge", "Relays browser SSH terminal sessions to your VM. The backend and the bridge pass console and terminal sessions through without recording them; Incus keeps the recent text of a VM's serial console with the VM, and deletes it with the VM."],
                                 ["Grafana Loki", "Log aggregation system. Retains application logs (including your account key) for up to 90 days. Accessible to KNF administrators only."],
                             ]}
                         />

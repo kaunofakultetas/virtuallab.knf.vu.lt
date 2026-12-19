@@ -15,8 +15,7 @@
 //  Used by:
 //    - index.ts — initDefaults() on boot
 //    - metadata.route.ts — the admin settings UI
-//    - instances (controller + route), guacamole/api.ts —
-//      per-feature limits and timeouts
+//    - instances (controller + route) — limits and runtimes
 // -----------------------------------------------------------
 
 import { pool } from "./db";
@@ -59,8 +58,6 @@ const defaults: Record<string, MetaValue> = {
     // it: /renew reset run_until to now + default with no cap, so a loop
     // kept a VM forever and the expiry sweeper never reclaimed it.
     "settings.limits.maxRuntimeHours": 24,
-    "settings.guacamole.parentIdentifier": "1",
-    "settings.guacamole.requestTimeoutMs": 10_000,
 };
 
 

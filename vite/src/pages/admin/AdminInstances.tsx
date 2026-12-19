@@ -49,14 +49,19 @@ import UpdateOutlinedIcon from "@mui/icons-material/UpdateOutlined";
 import AddOutlinedIcon from "@mui/icons-material/AddOutlined";
 import DeleteOutlinedIcon from "@mui/icons-material/DeleteOutlined";
 import ContentCopyOutlinedIcon from "@mui/icons-material/ContentCopyOutlined";
+import KeyOutlinedIcon from "@mui/icons-material/KeyOutlined";
+import MonitorOutlinedIcon from "@mui/icons-material/MonitorOutlined";
 import type { Instance, Template } from "@/types/instances";
 import type { LabProfile } from "@/types/labProfiles";
 import Switch from "@mui/material/Switch";
 import {
     copyInstanceIp,
+    copyInstancePassword,
     displayStatus,
     isActionable,
     networkLabel,
+    openScreen,
+    openSession,
 } from "@/utils/instances";
 
 type TypeFilter = "all" | "student_vm" | "lab_vm";
@@ -255,11 +260,7 @@ export default function AdminInstances() {
             [`session-${instance.id}`]: true,
         }));
         try {
-            const res = await axios.post<{ url: string }>(
-                `/api/instances/${instance.id}/session`,
-                null,
-            );
-            if (res.data.url) window.open(res.data.url, "_blank");
+            await openSession(instance);
         } catch (err) {
             setSnackbar({
                 message: getErrorMessage(err, "Failed to open session."),
@@ -282,6 +283,15 @@ export default function AdminInstances() {
                 : { message: result.message, severity: "error" },
         );
         setCopyingIpId(null);
+    };
+
+    const handleCopyPassword = async (instance: Instance) => {
+        const result = await copyInstancePassword(instance.id);
+        setSnackbar(
+            result.ok
+                ? { message: "Password copied — log in as user", severity: "success" }
+                : { message: result.message, severity: "error" },
+        );
     };
 
     const handleToggleExpirable = (instance: Instance, expirable: boolean) =>
@@ -604,6 +614,18 @@ export default function AdminInstances() {
                                                             </IconButton>
                                                         </span>
                                                     </Tooltip>
+                                                    <Tooltip title="VM screen and serial console">
+                                                        <IconButton
+                                                            size="small"
+                                                            onClick={() =>
+                                                                openScreen(
+                                                                    instance,
+                                                                )
+                                                            }
+                                                        >
+                                                            <MonitorOutlinedIcon fontSize="small" />
+                                                        </IconButton>
+                                                    </Tooltip>
                                                     <Tooltip title="Reboot">
                                                         <span>
                                                             <IconButton
@@ -682,6 +704,18 @@ export default function AdminInstances() {
                                                         )}
                                                     </IconButton>
                                                 </span>
+                                            </Tooltip>
+                                            <Tooltip title="Copy VM password (user: user)">
+                                                <IconButton
+                                                    size="small"
+                                                    onClick={() =>
+                                                        handleCopyPassword(
+                                                            instance,
+                                                        )
+                                                    }
+                                                >
+                                                    <KeyOutlinedIcon fontSize="small" />
+                                                </IconButton>
                                             </Tooltip>
                                             <Tooltip title={instance.run_until === null ? "Non-expirable — enable expiry first" : "Extend runtime (+3h)"}>
                                                 <span>

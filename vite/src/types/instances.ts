@@ -35,6 +35,8 @@ export interface Instance {
     ipv4: string;
     profile_id: number;
     profile_name: string;
+    // The template's connection type: "ssh" adds the SSH terminal.
+    connection_type: "console" | "ssh" | "web" | null;
 
     // Only on GET /instances/:id, for the owner or an admin.
     vm_password?: string;

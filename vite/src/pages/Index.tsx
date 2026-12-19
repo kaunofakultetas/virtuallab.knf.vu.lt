@@ -48,11 +48,16 @@ import OpenInNewOutlinedIcon from "@mui/icons-material/OpenInNewOutlined";
 import UpdateOutlinedIcon from "@mui/icons-material/UpdateOutlined";
 import AddOutlinedIcon from "@mui/icons-material/AddOutlined";
 import WarningAmberOutlinedIcon from "@mui/icons-material/WarningAmberOutlined";
+import KeyOutlinedIcon from "@mui/icons-material/KeyOutlined";
+import MonitorOutlinedIcon from "@mui/icons-material/MonitorOutlined";
 import { useAuth } from "@/utils/AuthGuard";
 import { getErrorMessage } from "@/utils/errors";
 import {
+    copyInstancePassword,
     displayStatus,
     isActionable,
+    openScreen,
+    openSession,
     type DisplayStatus,
 } from "@/utils/instances";
 import type { Instance } from "@/types/instances";
@@ -530,11 +535,7 @@ function StudentDashboard() {
     const handleConnect = async (instance: Instance) => {
         setLoading(`session-${instance.id}`, true);
         try {
-            const res = await axios.post<{ url: string }>(
-                `/api/instances/${instance.id}/session`,
-                null,
-            );
-            if (res.data.url) window.open(res.data.url, "_blank");
+            await openSession(instance);
         } catch (err) {
             setSnackbar({
                 message: getErrorMessage(err, "Failed to open session."),
@@ -543,6 +544,15 @@ function StudentDashboard() {
         } finally {
             setLoading(`session-${instance.id}`, false);
         }
+    };
+
+    const handleCopyPassword = async (instance: Instance) => {
+        const result = await copyInstancePassword(instance.id);
+        setSnackbar(
+            result.ok
+                ? { message: "Password copied — log in as user", severity: "success" }
+                : { message: result.message, severity: "error" },
+        );
     };
 
     const handleRenew = async (instance: Instance) => {
@@ -751,6 +761,28 @@ function StudentDashboard() {
                                                             )}
                                                         </IconButton>
                                                     </span>
+                                                </Tooltip>
+                                                <Tooltip title="VM screen and serial console">
+                                                    <IconButton
+                                                        size="small"
+                                                        onClick={() =>
+                                                            openScreen(instance)
+                                                        }
+                                                    >
+                                                        <MonitorOutlinedIcon fontSize="small" />
+                                                    </IconButton>
+                                                </Tooltip>
+                                                <Tooltip title="Copy VM password (user: user)">
+                                                    <IconButton
+                                                        size="small"
+                                                        onClick={() =>
+                                                            void handleCopyPassword(
+                                                                instance,
+                                                            )
+                                                        }
+                                                    >
+                                                        <KeyOutlinedIcon fontSize="small" />
+                                                    </IconButton>
                                                 </Tooltip>
                                                 <Tooltip title="Stop">
                                                     <span>

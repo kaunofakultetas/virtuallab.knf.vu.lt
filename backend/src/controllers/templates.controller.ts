@@ -124,7 +124,7 @@ export const Templates = {
                     template.cpu ?? 2,
                     template.memory_mib ?? 4096,
                     template.description || null,
-                    template.connection_type ?? "guacamole",
+                    template.connection_type ?? "console",
                     JSON.stringify(template.connection_config ?? {}),
                 ],
             );

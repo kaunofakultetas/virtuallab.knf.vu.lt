@@ -1,11 +1,12 @@
 // -----------------------------------------------------------
 //  [*] Tests — console sessions
 //
-//  POST /instances/:id/console and the websocket upgrade in
+//  routes/sessions.route.ts and the websocket upgrade in
 //  src/sessions.ts, against a real database and a fake Incus
 //  whose websockets are a local ws server: who may open and
-//  join a session, that each browser socket gets its own
-//  upstream, and that a session ends after its grace period.
+//  join a console session, that each browser socket gets its
+//  own upstream, that a session ends after its grace period,
+//  and what the two forward-auth routes tell the proxies.
 //
 //  Needs TEST_DATABASE_URL.
 // -----------------------------------------------------------
@@ -40,6 +41,7 @@ upstream.on("connection", (ws, req) => {
 const upstreamUrl = () => `ws://127.0.0.1:${(upstream.address() as AddressInfo).port}`;
 
 const fakeIncus = {
+    async setState() {},
     async openConsole(name: string, type: string) {
         opened++;
         return { op: `/1.0/operations/op-${opened}`, data: `data-${opened}`, control: `control-${opened}`, name, type };
@@ -57,6 +59,9 @@ let base: string;
 let sessions: typeof import("../src/sessions");
 let running: number;
 let stopped: number;
+let sshVm: number;
+let sshStopped: number;
+let webVm: number;
 
 before(async () => {
     if (noDatabase) return;
@@ -64,7 +69,6 @@ before(async () => {
     process.env.DATABASE_URL = (db as unknown as { url: string }).url;
     process.env.BACKEND_JWT_SECRET = SECRET;
     process.env.PUBLIC_ORIGIN = ORIGIN;
-    process.env.GUACAMOLE_URL = "http://127.0.0.1:9"; // imported, never called
     const { migrate } = await import("../src/utils/migrate");
     await migrate(db.pool);
     const { IncusClient } = await import("../src/incus");
@@ -76,11 +80,20 @@ before(async () => {
         "INSERT INTO network_groups (owner_id, profile_id, slot) VALUES ('s1', $1, 0) RETURNING id", [profile])).rows[0].id;
     const template = (await db.pool.query(
         "INSERT INTO templates (type, name, image) VALUES ('student_vm', 'kali', 't-img') RETURNING id")).rows[0].id;
-    const insert = (host: number, status: string) => db.pool.query(
+    const ssh = (await db.pool.query(
+        `INSERT INTO templates (type, name, image, connection_type, connection_config)
+         VALUES ('student_vm', 'kali-ssh', 't-img', 'ssh', '{"port":2222,"username":"creatorId","password":"userId"}')
+         RETURNING id`)).rows[0].id;
+    const web = (await db.pool.query(
+        `INSERT INTO templates (type, name, image, connection_type) VALUES ('student_vm', 'juice', 't-img', 'web') RETURNING id`)).rows[0].id;
+    const insert = (host: number, status: string, t = template) => db.pool.query(
         `INSERT INTO instances (owner_id, template_id, network_group_id, ip_host, vm_password, status)
-         VALUES ('s1', $1, $2, $3, 'pw', $4) RETURNING id`, [template, group, host, status]);
+         VALUES ('s1', $1, $2, $3, 'pw', $4) RETURNING id`, [t, group, host, status]);
     running = (await insert(2, "running")).rows[0].id;
     stopped = (await insert(3, "stopped")).rows[0].id;
+    sshVm = (await insert(4, "running", ssh)).rows[0].id;
+    sshStopped = (await insert(5, "stopped", ssh)).rows[0].id;
+    webVm = (await insert(6, "running", web)).rows[0].id;
 
     const express = (await import("express")).default;
     const cookieParser = (await import("cookie-parser")).default;
@@ -209,4 +222,63 @@ test("each user has a limited number of sessions", { skip: noDatabase }, async (
     assert.equal((await openConsole(running, "vga")).status, 200);
     assert.equal((await openConsole(running, "vga")).status, 429);
     assert.equal((await openConsole(running, "vga", "admin")).status, 200, "the limit is per user");
+});
+
+// --- the session route and the forward-auth routes -------------------------------
+
+test("the connect button starts the VM and names its session type", { skip: noDatabase }, async () => {
+    const post = (id: number, vu_id = "s1") => fetch(`http://${base}/instances/${id}/session`, {
+        method: "POST", headers: { Cookie: `token=${token(vu_id)}`, Origin: ORIGIN },
+    });
+    assert.deepEqual(await (await post(stopped)).json(), { type: "console" });
+    assert.equal((await db.pool.query("SELECT status FROM instances WHERE id = $1", [stopped])).rows[0].status, "running");
+    await db.pool.query("UPDATE instances SET status = 'stopped' WHERE id = $1", [stopped]);
+    assert.deepEqual(await (await post(sshVm)).json(), { type: "ssh" });
+    assert.deepEqual(await (await post(webVm)).json(), { type: "web" });
+    assert.equal((await post(running, "s2")).status, 403);
+});
+
+// As Caddy's forward_auth asks: the browser's cookie and fetch headers, plus
+// the path left after handle_path /ssh/* in X-Forwarded-Uri.
+function sshAuth(id: number | string, vu_id = "s1", headers: Record<string, string> = {}) {
+    return fetch(`http://${base}/instances/ssh-auth`, {
+        headers: {
+            Cookie: `token=${token(vu_id)}`, Origin: ORIGIN, "Sec-Fetch-Site": "same-origin",
+            "X-Forwarded-Uri": `/${id}?cols=80&rows=24`, ...headers,
+        },
+    });
+}
+
+test("ssh-auth names the target and the VM's login", { skip: noDatabase }, async () => {
+    for (const who of ["s1", "admin"]) {
+        const res = await sshAuth(sshVm, who);
+        assert.equal(res.status, 204, who);
+        assert.equal(res.headers.get("x-target-host"), "10.200.0.4:2222");
+        assert.equal(res.headers.get("x-target-user"), "user", "the creatorId placeholder means the VM's account");
+        assert.equal(res.headers.get("x-target-password"), "pw", "the userId placeholder means the VM's password");
+    }
+    assert.equal((await sshAuth(sshVm, "s2")).status, 403);
+    assert.equal((await sshAuth(running)).status, 403, "not an SSH template");
+    assert.equal((await sshAuth(sshStopped)).status, 409);
+    assert.equal((await sshAuth("x")).status, 400);
+    const fromProxy = await sshAuth(sshVm, "s1", { Origin: "http://app.test:8888", "Sec-Fetch-Site": "same-site" });
+    assert.equal(fromProxy.status, 403, "a page on the :8888 proxy cannot open a terminal");
+    assert.equal(fromProxy.headers.get("x-target-password"), null);
+});
+
+test("an SSH template's own login is kept", { skip: noDatabase }, async () => {
+    const { sshCredentials } = await import("../src/routes/sessions.route");
+    assert.deepEqual(sshCredentials({ username: "kali", password: "kali" }, "pw"), { user: "kali", password: "kali" });
+    assert.deepEqual(sshCredentials({}, "pw"), { user: "user", password: "pw" });
+});
+
+test("proxy-auth sends the :8888 proxy to the web template's port", { skip: noDatabase }, async () => {
+    const auth = (id: number) => fetch(`http://${base}/instances/proxy-auth`, {
+        headers: { Cookie: `token=${token("s1")}; webTargetMachine=${id}` },
+    });
+    const res = await auth(webVm);
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get("x-target-host"), "10.200.0.6:443");
+    assert.equal(res.headers.get("x-target-proto"), "https");
+    assert.equal((await auth(sshVm)).status, 403);
 });

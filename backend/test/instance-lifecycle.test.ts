@@ -95,7 +95,6 @@ before(async () => {
 
     process.env.DATABASE_URL = fresh.url;
     process.env.LABNET_SOCKET = sock;
-    process.env.GUACAMOLE_URL = "http://127.0.0.1:9"; // refused at once; cleanup only logs it
     const { migrate } = await import("../src/utils/migrate");
     await migrate(fresh.pool);
     const { IncusClient } = await import("../src/incus");

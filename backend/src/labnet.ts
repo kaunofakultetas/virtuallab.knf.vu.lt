@@ -79,9 +79,19 @@ export type Snapshot = {
     peerings: PeeringRow[];
 };
 
-// The TCP ports Access may open a session on: RDP for a Guacamole template,
-// or the configured SSH or web port. A template with no connection type is
-// refused rather than defaulted, so a VM never gets a port it does not use.
+// Where a web template's UI listens: https on 443 unless configured.
+// The :8888 proxy (proxy-auth) and labnet's session port both use this.
+export function webTarget(connectionConfig: ConnectionConfig | null | undefined): { port: number; protocol: "http" | "https" } {
+    const config = (connectionConfig ?? {}) as Record<string, unknown>;
+    const protocol = config.protocol === "http" ? "http" : "https";
+    const port = typeof config.port === "number" ? config.port : protocol === "http" ? 80 : 443;
+    return { port, protocol };
+}
+
+// The TCP ports Access may open a session on: the configured SSH or web port.
+// A screen ("console") is the VM's own display through Incus and needs no
+// network path at all. A template with no connection type is refused rather
+// than defaulted, so a VM never gets a port it does not use.
 export function sessionPortsForTemplate(
     connectionType: ConnectionType | null | undefined,
     connectionConfig: ConnectionConfig | null | undefined,
@@ -95,12 +105,12 @@ export function sessionPortsForTemplate(
         return p;
     };
     switch (connectionType) {
-        case "guacamole":
-            return [3389];
+        case "console":
+            return [];
         case "ssh":
             return [port(configured ?? 22)];
         case "web":
-            return [port(configured ?? 80)];
+            return [port(webTarget(connectionConfig).port)];
         default:
             throw new Error(`Unsupported connection type: ${String(connectionType)}`);
     }

@@ -4,11 +4,11 @@
 //  The student's VM table, polled every 10 s (state only
 //  updates when a row actually changed, so the table does
 //  not re-render on every tick). Row actions follow the
-//  status: connect / copy-IP / reboot / stop while running,
-//  start while stopped, renew and delete always. Connect
-//  branches on the session type: "web" sets the
-//  webTargetMachine cookie and opens the :8888 proxy,
-//  anything else opens the Guacamole URL. The create dialog
+//  status: connect / open screen / copy-IP / copy-password /
+//  reboot / stop while running, start while stopped, renew
+//  and delete always. Connect is openSession() in
+//  utils/instances, which picks the tab by the template's
+//  connection type. The create dialog
 //  offers profile → template (the default profile, and a
 //  lone template, come preselected) and shows the 429
 //  VM-limit answer as a warning.
@@ -51,14 +51,19 @@ import UpdateOutlinedIcon from "@mui/icons-material/UpdateOutlined";
 import AddOutlinedIcon from "@mui/icons-material/AddOutlined";
 import DeleteOutlinedIcon from "@mui/icons-material/DeleteOutlined";
 import ContentCopyOutlinedIcon from "@mui/icons-material/ContentCopyOutlined";
+import KeyOutlinedIcon from "@mui/icons-material/KeyOutlined";
+import MonitorOutlinedIcon from "@mui/icons-material/MonitorOutlined";
 import type { Instance } from "@/types/instances";
 import type { LabProfile } from "@/types/labProfiles";
 import { getErrorMessage } from "@/utils/errors";
 import {
     copyInstanceIp,
+    copyInstancePassword,
     displayStatus,
     isActionable,
     networkLabel,
+    openScreen,
+    openSession,
 } from "@/utils/instances";
 
 const statusColor: Record<string, "success" | "warning" | "error" | "default"> =
@@ -71,14 +76,6 @@ const statusColor: Record<string, "success" | "warning" | "error" | "default"> =
         // see displayStatus() in utils/instances.
         provisioning: "warning",
     };
-
-// Cookies ignore ports, so this rides along to the :8888 proxy where the
-// backend forward-auth reads it. SameSite=Lax lets it accompany the
-// top-level navigation that follows. Lives outside the component because
-// the React Compiler rejects writes to globals from component code.
-function setWebTargetCookie(instanceId: Instance["id"]) {
-    document.cookie = `webTargetMachine=${instanceId}; path=/; SameSite=Lax; Secure`;
-}
 
 export default function Instances() {
     const [instances, setInstances] = useState<Instance[]>([]);
@@ -249,19 +246,7 @@ export default function Instances() {
             [`session-${instance.id}`]: true,
         }));
         try {
-            const response = await axios.post<{ type: string; url?: string }>(
-                `/api/instances/${instance.id}/session`,
-                null,
-            );
-            if (response.data.type === "web") {
-                setWebTargetCookie(instance.id);
-                window.open(
-                    `https://${window.location.hostname}:8888/`,
-                    "_blank",
-                );
-            } else if (response.data.url) {
-                window.open(response.data.url, "_blank");
-            }
+            await openSession(instance);
         } catch (err) {
             setSnackbar({
                 message: getErrorMessage(
@@ -305,6 +290,15 @@ export default function Instances() {
                 : { message: result.message, severity: "error" },
         );
         setCopyingIpId(null);
+    };
+
+    const handleCopyPassword = async (instance: Instance) => {
+        const result = await copyInstancePassword(instance.id);
+        setSnackbar(
+            result.ok
+                ? { message: "Password copied — log in as user", severity: "success" }
+                : { message: result.message, severity: "error" },
+        );
     };
 
     const handleCreate = async () => {
@@ -520,6 +514,18 @@ export default function Instances() {
                                                             </IconButton>
                                                         </span>
                                                     </Tooltip>
+                                                    <Tooltip title="VM screen and serial console">
+                                                        <IconButton
+                                                            size="small"
+                                                            onClick={() =>
+                                                                openScreen(
+                                                                    instance,
+                                                                )
+                                                            }
+                                                        >
+                                                            <MonitorOutlinedIcon fontSize="small" />
+                                                        </IconButton>
+                                                    </Tooltip>
                                                     <Tooltip title="Copy internal IP">
                                                         <span>
                                                             <IconButton
@@ -544,6 +550,18 @@ export default function Instances() {
                                                                 )}
                                                             </IconButton>
                                                         </span>
+                                                    </Tooltip>
+                                                    <Tooltip title="Copy VM password (user: user)">
+                                                        <IconButton
+                                                            size="small"
+                                                            onClick={() =>
+                                                                handleCopyPassword(
+                                                                    instance,
+                                                                )
+                                                            }
+                                                        >
+                                                            <KeyOutlinedIcon fontSize="small" />
+                                                        </IconButton>
                                                     </Tooltip>
                                                     <Tooltip title="Reboot">
                                                         <span>

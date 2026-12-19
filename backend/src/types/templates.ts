@@ -15,15 +15,12 @@
 
 export type TemplateType = "student_vm" | "lab_vm";
 
-export type ConnectionType = "guacamole" | "ssh" | "web";
+// console: the VM's own screen (SPICE through Incus); ssh: a browser
+// terminal over SSH; web: the VM's web UI through the :8888 proxy.
+export type ConnectionType = "console" | "ssh" | "web";
 
 export type SshConnectionConfig = {
     port?: number;
-    username?: string;
-    password?: string;
-};
-
-export type GuacamoleConnectionConfig = {
     username?: string;
     password?: string;
 };
@@ -35,7 +32,6 @@ export type WebConnectionConfig = {
 
 export type ConnectionConfig =
     | SshConnectionConfig
-    | GuacamoleConnectionConfig
     | WebConnectionConfig
     | Record<string, never>;
 

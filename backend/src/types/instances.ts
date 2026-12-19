@@ -10,6 +10,8 @@
 //    - instances.controller.ts, instances.route.ts
 // -----------------------------------------------------------
 
+import { ConnectionType } from "@/types/templates";
+
 export type VmStatus = "running" | "stopped" | "suspended";
 
 export interface Instance {
@@ -33,6 +35,8 @@ export interface Instance {
     ipv4: string;
     profile_id: number;
     profile_name: string;
+    // How a student connects (the template's); null if it has no template.
+    connection_type: ConnectionType | null;
 
     // Only on GET /instances/:id, for the owner or an admin.
     vm_password?: string;

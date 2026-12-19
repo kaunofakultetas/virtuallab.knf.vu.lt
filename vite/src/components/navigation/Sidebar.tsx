@@ -32,7 +32,6 @@ import ChevronLeftIcon from "@mui/icons-material/ChevronLeft";
 import ChevronRightIcon from "@mui/icons-material/ChevronRight";
 import AdminPanelSettingsOutlinedIcon from "@mui/icons-material/AdminPanelSettingsOutlined";
 import ViewModuleOutlinedIcon from "@mui/icons-material/ViewModuleOutlined";
-import DesktopWindowsOutlinedIcon from "@mui/icons-material/DesktopWindowsOutlined";
 import TuneOutlinedIcon from "@mui/icons-material/TuneOutlined";
 import SettingsOutlinedIcon from "@mui/icons-material/SettingsOutlined";
 import AccountTreeOutlinedIcon from "@mui/icons-material/AccountTreeOutlined";
@@ -134,11 +133,6 @@ const NAV: NavSection[] = [
                 label: "Network",
                 icon: <LanOutlinedIcon fontSize="small" />,
                 path: "/admin/network",
-            },
-            {
-                label: "Guacamole",
-                icon: <DesktopWindowsOutlinedIcon fontSize="small" />,
-                path: "/admin/guacamole",
             },
             {
                 label: "Settings",

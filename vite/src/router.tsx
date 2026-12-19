@@ -2,7 +2,9 @@
 //  [*] App — the route table
 //
 //  Every page, lazy-loaded, with auth layered in the router:
-//  /login and /privacy are public, everything under "/"
+//  /login and /privacy are public, /console/:id (a VM's
+//  console, in its own tab) needs a session but no page
+//  shell, everything under "/"
 //  requires a session (AuthProvider + RequireAuth around
 //  PageLayout), and the admin/* children add RequireAdmin.
 //  The two template routes load their data in router
@@ -16,7 +18,6 @@
 //    /admin/templates[/:id]   — template admin (loaders)
 //    /admin/users             — user admin
 //    /admin/instances         — all-instances admin
-//    /admin/guacamole         — Guacamole connections
 //    /admin/lab-profiles      — lab profile admin
 //    /admin/network           — network admin
 //    /admin/settings          — settings admin
@@ -37,12 +38,12 @@ const Index = lazy(() => import("@/pages/Index"));
 const About = lazy(() => import("@/pages/About"));
 const Login = lazy(() => import("@/pages/Login"));
 const Privacy = lazy(() => import("@/pages/Privacy"));
+const Console = lazy(() => import("@/pages/Console"));
 const PageLayout = lazy(() => import("@/pages/PageLayout"));
 const ErrorPage = lazy(() => import("@/pages/ErrorPage"));
 const AdminTemplates = lazy(() => import("@/pages/admin/Templates"));
 const AdminTemplateDetails = lazy(() => import("@/pages/admin/TemplateDetails"));
 const AdminUsers = lazy(() => import("@/pages/admin/Users"));
-const AdminGuacamole = lazy(() => import("@/pages/admin/Guacamole"));
 const AdminInstances = lazy(() => import("@/pages/admin/AdminInstances"));
 const AdminSettings = lazy(() => import("@/pages/admin/Settings"));
 const AdminLabProfiles = lazy(() => import("@/pages/admin/LabProfiles"));
@@ -139,6 +140,20 @@ export const router = createBrowserRouter([
         path: "/privacy",
         element: <S><Privacy /></S>,
     },
+    // A VM's console fills its own tab: signed in, but no page shell.
+    {
+        path: "/console/:id",
+        element: (
+            <S>
+                <AuthProvider>
+                    <RequireAuth>
+                        <Console />
+                    </RequireAuth>
+                </AuthProvider>
+            </S>
+        ),
+        errorElement: <S><ErrorPage /></S>,
+    },
     {
         path: "/",
         element: (
@@ -173,10 +188,6 @@ export const router = createBrowserRouter([
             {
                 path: "admin/instances",
                 element: <S><RequireAdmin><AdminInstances /></RequireAdmin></S>,
-            },
-            {
-                path: "admin/guacamole",
-                element: <S><RequireAdmin><AdminGuacamole /></RequireAdmin></S>,
             },
             {
                 path: "admin/lab-profiles",

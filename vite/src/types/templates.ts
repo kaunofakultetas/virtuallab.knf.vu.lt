@@ -10,7 +10,9 @@
 //      TemplateDetails.tsx, TemplateFormDialog.tsx
 // -----------------------------------------------------------
 
-export type ConnectionType = "guacamole" | "ssh" | "web";
+// console — the VM's own screen over SPICE; ssh — a browser terminal;
+// web — the VM's web UI through the :8888 proxy.
+export type ConnectionType = "console" | "ssh" | "web";
 
 export interface Template {
     id: string | number;

@@ -20,7 +20,7 @@ export const templateIdSchema = z
 
 export const templateTypeSchema = z.enum(["student_vm", "lab_vm"]);
 
-export const connectionTypeSchema = z.enum(["guacamole", "ssh", "web"]);
+export const connectionTypeSchema = z.enum(["console", "ssh", "web"]);
 
 // An Incus image alias.
 const imageSchema = z.string().min(1, "image is required").max(255);
@@ -41,7 +41,7 @@ export const createTemplateSchema = z.object({
     cpu: cpuSchema.optional(),
     memory_mib: memorySchema.optional(),
     description: z.string().optional(),
-    connection_type: connectionTypeSchema.optional().default("guacamole"),
+    connection_type: connectionTypeSchema.optional().default("console"),
     connection_config: connectionConfigSchema,
 });
 

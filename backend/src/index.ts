@@ -13,7 +13,6 @@
 //    /templates        — templatesRouter
 //    /instances        — instancesRouter, sessionsRouter
 //    ws /instances/:id/console/:sid — sessions.ts (upgrade)
-//    /guacamole        — guacamoleRouter
 //    /metadata         — metadataRouter
 //    /lab-profiles     — labProfilesRouter
 //    /network          — networkRouter
@@ -41,7 +40,6 @@ import { authRouter } from "@/routes/auth.route";
 import { instancesRouter } from "@/routes/instances.route";
 import { sessionsRouter } from "@/routes/sessions.route";
 import { templatesRouter } from "@/routes/templates.route";
-import { guacamoleRouter } from "@/routes/guacamole.route";
 import { metadataRouter } from "@/routes/metadata.route";
 import { metricsRouter } from "@/routes/metrics.route";
 import { labProfilesRouter } from "@/routes/lab-profiles.route";
@@ -93,7 +91,6 @@ app.use("/auth", authRouter);
 app.use("/templates", templatesRouter);
 app.use("/instances", sessionsRouter);
 app.use("/instances", instancesRouter);
-app.use("/guacamole", guacamoleRouter);
 app.use("/metadata", metadataRouter);
 app.use("/lab-profiles", labProfilesRouter);
 app.use("/network", networkRouter);
@@ -287,7 +284,7 @@ async function bootstrap() {
         );
         scheduler.addSimpleIntervalJob(updInstanceStJob);
 
-        // Refresh Prometheus gauges (Postgres counts + Incus + Guacamole)
+        // Refresh Prometheus gauges (Postgres counts + Incus)
         const metricsPollJob = new SimpleIntervalJob(
             { seconds: 15 },
             new AsyncTask(

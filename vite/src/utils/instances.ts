@@ -8,7 +8,10 @@
 //                      provisioning state that is not in
 //                      `status`
 //    isActionable    — whether to offer the row's buttons
+//    openSession     — the Connect action
+//    openScreen      — the screen/serial console fallback
 //    copyInstanceIp  — the copy-IP action
+//    copyInstancePassword — the copy-password action
 //    networkLabel    — the network heading and detail
 //
 //  Used by:
@@ -16,10 +19,17 @@
 //      pages/admin/AdminInstances.tsx
 // -----------------------------------------------------------
 
+import axios from "axios";
 import type { Instance } from "@/types/instances";
+import type { ConnectionType } from "@/types/templates";
+import { getErrorMessage } from "@/utils/errors";
 
 type CopyIpResult =
     | { ok: true; ip: string }
+    | { ok: false; message: string };
+
+type CopyPasswordResult =
+    | { ok: true }
     | { ok: false; message: string };
 
 
@@ -88,6 +98,84 @@ export function isActionable(instance: Instance): boolean {
 
 
 // -----------------------------------------------------------
+// openSession
+// -----------------------------------------------------------
+//
+// POST /session starts the VM if needed and answers with the
+// template's connection type, which picks where the tab goes:
+//
+//   web     — the webTargetMachine cookie, then the :8888
+//             proxy. Cookies ignore ports, so it rides along
+//             to the proxy where the backend forward-auth
+//             reads it; SameSite=Lax lets it accompany the
+//             top-level navigation that follows.
+//   console — /console/:id?kind=screen (SPICE)
+//   ssh     — /console/:id?kind=ssh (browser terminal)
+//
+// The tab is opened BEFORE the request: popup blockers only
+// allow window.open inside the click itself, not after an
+// await. On error it is closed and the error rethrown for the
+// caller's snackbar.
+//
+// Used by:
+//   - pages/Index.tsx, pages/Instances.tsx,
+//     pages/admin/AdminInstances.tsx — the Connect buttons
+// -----------------------------------------------------------
+
+export async function openSession(instance: Instance): Promise<void> {
+    const tab = window.open("", "_blank");
+    // The web target is VM-controlled content; it gets no handle on this page.
+    if (tab) tab.opener = null;
+    try {
+        const { data } = await axios.post<{ type: ConnectionType }>(
+            `/api/instances/${instance.id}/session`,
+            null,
+        );
+        let url = `/console/${instance.id}?kind=${data.type === "ssh" ? "ssh" : "screen"}`;
+        if (data.type === "web") {
+            document.cookie = `webTargetMachine=${instance.id}; path=/; SameSite=Lax; Secure`;
+            url = `https://${window.location.hostname}:8888/`;
+        }
+        if (tab) tab.location.href = url;
+        else window.open(url, "_blank");
+    } catch (err) {
+        tab?.close();
+        throw err;
+    }
+}
+
+
+
+
+
+
+
+
+// -----------------------------------------------------------
+// openScreen
+// -----------------------------------------------------------
+//
+// The VM's screen and serial console, whatever the template's
+// connection type — the way in when SSH or the web UI does
+// not answer.
+//
+// Used by:
+//   - pages/Index.tsx, pages/Instances.tsx,
+//     pages/admin/AdminInstances.tsx — the Open screen buttons
+// -----------------------------------------------------------
+
+export function openScreen(instance: Instance): void {
+    window.open(`/console/${instance.id}?kind=screen`, "_blank");
+}
+
+
+
+
+
+
+
+
+// -----------------------------------------------------------
 // copyInstanceIp
 // -----------------------------------------------------------
 //
@@ -106,6 +194,41 @@ export async function copyInstanceIp(instance: Instance): Promise<CopyIpResult> 
         return { ok: true, ip: instance.ipv4 };
     } catch {
         return { ok: false, message: "Failed to copy IP." };
+    }
+}
+
+
+
+
+
+
+
+
+// -----------------------------------------------------------
+// copyInstancePassword
+// -----------------------------------------------------------
+//
+// The VM login password (user `user`) is not in the list
+// rows, so this fetches GET /instances/:id, which carries it
+// for the owner or an admin, and puts it on the clipboard.
+//
+// Used by:
+//   - pages/Index.tsx, pages/Instances.tsx,
+//     pages/admin/AdminInstances.tsx — the copy-password
+//     buttons
+// -----------------------------------------------------------
+
+export async function copyInstancePassword(id: Instance["id"]): Promise<CopyPasswordResult> {
+    try {
+        const { data } = await axios.get<Instance>(`/api/instances/${id}`);
+        if (!data.vm_password) return { ok: false, message: "This VM has no password." };
+        // ponytail: clipboard write after an await relies on the browser's
+        // transient-activation window (fine in Chrome/Firefox); Safari may
+        // refuse — a ClipboardItem with a promise would cover it.
+        await navigator.clipboard.writeText(data.vm_password);
+        return { ok: true };
+    } catch (err) {
+        return { ok: false, message: getErrorMessage(err, "Failed to copy password.") };
     }
 }
 

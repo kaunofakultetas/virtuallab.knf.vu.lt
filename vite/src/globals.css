@@ -29,3 +29,13 @@ body {
     background: var(--color-bg);
     color: var(--color-text);
 }
+
+/* The VM screen (components/console/Screen.tsx): scaled down to fit, never up.
+   The vendored spice-html5 scales the mouse by the same factor. */
+#spice-screen canvas {
+    display: block;
+    max-width: 100%;
+    height: auto;
+    margin: 0 auto;
+    background: #000;
+}

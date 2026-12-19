@@ -184,44 +184,6 @@ export const incusApiErrorsTotal = new Counter({
 
 
 // -----------------------------------------------------------
-// Guacamole — gauges refreshed by the poller's pollGuacamole
-// pass; the error counter is incremented by guacamole/api.ts
-// per failed call
-// -----------------------------------------------------------
-
-export const guacamoleUsersTotal = new Gauge({
-    name: "guacamole_users_total",
-    help: "Total Guacamole users",
-    registers: [registry],
-});
-
-export const guacamoleConnectionsTotal = new Gauge({
-    name: "guacamole_connections_total",
-    help: "Total Guacamole connections",
-    registers: [registry],
-});
-
-export const guacamoleActiveSessions = new Gauge({
-    name: "guacamole_active_sessions",
-    help: "Sum of activeConnections across all Guacamole connections",
-    registers: [registry],
-});
-
-export const guacamoleApiErrorsTotal = new Counter({
-    name: "guacamole_api_errors_total",
-    help: "Errors returned by the Guacamole API client",
-    labelNames: ["op"] as const,
-    registers: [registry],
-});
-
-
-
-
-
-
-
-
-// -----------------------------------------------------------
 // Poll-loop health — written by metrics-poller.ts about
 // itself, so a silently dead poller is visible as a stale
 // last-success timestamp

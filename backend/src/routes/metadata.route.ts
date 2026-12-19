@@ -123,7 +123,6 @@ router.patch(
             "settings.limits.vmPerStudent",
             "settings.limits.maxRuntimeHours",
             "settings.instances.defaultRuntimeHours",
-            "settings.guacamole.requestTimeoutMs",
         ];
         if (NON_NEGATIVE_KEYS.includes(key) && (value as number) < 0) {
             return res

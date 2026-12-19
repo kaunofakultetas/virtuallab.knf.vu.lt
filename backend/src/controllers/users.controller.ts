@@ -9,9 +9,7 @@
 //  delete() is the heavyweight, and its ORDER is the whole
 //  design: the user's instances (and their VMs) are deleted
 //  first, and their empty groups go with the user. A failed
-//  instance delete is fatal; a failed
-//  Guacamole cleanup only logs, since the DB row is gone by
-//  then and nothing else can retry it.
+//  instance delete is fatal.
 //
 //  Used by:
 //    - auth.route.ts — every login/user-admin endpoint
@@ -21,7 +19,6 @@ import { ExtendedUser, User, UserRole } from "@/types/auth";
 import { Instances } from "@/controllers/instances.controller";
 import { pool } from "@/utils/db";
 import { logger } from "@/utils/logger";
-import { guacamole } from "@/guacamole";
 import bcrypt from "bcryptjs";
 
 
@@ -110,30 +107,6 @@ export const Users = {
         return true;
     },
 
-    // The Guacamole credential, kept deliberately apart from the bcrypt
-    // `password` above: that one verifies a human, this one is presented BY the
-    // backend TO Guacamole, so it has to be recoverable. NULL means the account
-    // predates the rotation and still has the old vu_id-derived password in
-    // Guacamole — instances.route.ts mints a real one on the next connect.
-    //
-    // Deliberately absent from getAll / getByVuId / getProfile, which are
-    // column-listed and must stay that way: no API returns this value.
-    async getGuacPassword(vu_id: string): Promise<string | null> {
-        const res = await pool.query<{ guac_password: string | null }>(
-            `SELECT guac_password FROM users WHERE vu_id = $1`,
-            [vu_id],
-        );
-
-        return res.rows[0]?.guac_password ?? null;
-    },
-
-    async setGuacPassword(vu_id: string, secret: string): Promise<void> {
-        await pool.query(`UPDATE users SET guac_password = $1 WHERE vu_id = $2`, [
-            secret,
-            vu_id,
-        ]);
-    },
-
     // Ordered so the DELETE can succeed: the user's VMs go first (deleting
     // the last one in a group deletes the group), and any group left behind
     // empty goes with the user (ON DELETE CASCADE). A group that still has an
@@ -176,12 +149,6 @@ export const Users = {
                 "User row vanished during deletion; their instances were already destroyed",
             );
             return false;
-        }
-
-        try {
-            await guacamole.deleteUser(vu_id);
-        } catch (err) {
-            logger.warn({ err, vu_id }, "Failed to delete Guacamole user");
         }
 
         return true;

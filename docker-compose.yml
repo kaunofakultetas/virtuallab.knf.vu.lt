@@ -48,8 +48,7 @@ services:
         networks:
             isolated:
                 ipv4_address: 10.10.11.30
-                # The backend addresses this container as `exit:8443` (Incus) and
-                # `exit:8080` (Guacamole).
+                # The backend addresses this container as `exit:8443` (Incus).
                 aliases:
                     - exit
             external: {}
@@ -107,6 +106,21 @@ services:
         extra_hosts:                            # every external host the backend
             - "logs.knf.vu.lt:10.10.11.30"      # may reach — pinned to the exit
             - "sso.vu.lt:10.10.11.30"           # container
+        restart: unless-stopped
+
+
+    # The browser terminal's SSH client (ssh-bridge/index.mjs). It trusts the
+    # X-Target-* headers the endpoint copies from the backend's ssh-auth, so it
+    # is never published and only the endpoint reaches it. Its route to the
+    # VMs (the lab-access network) comes with the single stack in stage 4.
+    virtual-lab-ssh-bridge:
+        container_name: virtual-lab-ssh-bridge
+        build:
+            context: ./ssh-bridge
+        image: virtual-lab-ssh-bridge:${VIRTUAL_LAB_IMAGE_TAG:-local}
+        read_only: true
+        networks:
+            - isolated
         restart: unless-stopped
 
 

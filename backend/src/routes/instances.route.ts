@@ -3,10 +3,11 @@
 //
 //  Mounted at /instances. Access control is per-instance:
 //  owner or admin, checked through Instances.hasAccessTo on
-//  every ID route. The big ones are POST / (create, see
-//  Instances.createInstance) and POST /:id/session (start
-//  the VM, then build whichever connection the template
-//  calls for). A VM's address is derived, never looked up.
+//  every ID route. The big one is POST / (create, see
+//  Instances.createInstance). How a browser reaches a VM
+//  (sessions, consoles, the proxies' forward-auth) is
+//  sessions.route.ts, on the same mount. A VM's address is
+//  derived, never looked up.
 //
 //  The five state-changing sub-routes are POST, not GET. They
 //  were GET, which made them reachable from a bare <img> tag —
@@ -17,7 +18,6 @@
 //
 //    GET    /instances                    — own instances
 //    GET    /instances/all                — all (admin)
-//    ALL    /instances/proxy-auth         — Caddy forward-auth
 //    GET    /instances/:instanceId        — one instance, with its VM password
 //    POST   /instances                    — create
 //    DELETE /instances/:instanceId        — delete
@@ -25,7 +25,6 @@
 //    POST   /instances/:instanceId/start  — start VM
 //    POST   /instances/:instanceId/stop   — stop VM
 //    POST   /instances/:instanceId/reboot — reboot VM
-//    POST   /instances/:instanceId/session — connection URL
 //    POST   /instances/:instanceId/renew  — extend runtime
 //    GET    /instances/:instanceId/ip     — the VM's address, as a list
 // -----------------------------------------------------------
@@ -39,12 +38,9 @@ import {
 import { IncusError } from "@/incus";
 import { LabProfiles } from "@/controllers/lab-profiles.controller";
 import { Templates } from "@/controllers/templates.controller";
-import { Users } from "@/controllers/users.controller";
-import { guacamole } from "@/guacamole";
 import { isAdmin, isAuthenticated } from "@/middleware/auth.middleware";
 import { validateRequest } from "@/middleware/zod-validation.middleware";
 import { CreateInstanceDTO } from "@/types/instances";
-import { GuacamoleConnectionConfig, SshConnectionConfig } from "@/types/templates";
 import {
     createInstanceSchema,
     instanceIdParamSchema,
@@ -52,73 +48,18 @@ import {
 } from "@/types/validators/instances.zod";
 import { logger } from "@/utils/logger";
 import { metadata } from "@/utils/metadata";
-import { randomBytes } from "crypto";
 import { Response, Router } from "express";
 
 const router = Router();
 
 // The status an instance operation's error maps to: a refusal the caller can
 // act on, a missing instance, Incus failing, or our own bug.
-function errorStatus(err: unknown): number {
+export function errorStatus(err: unknown): number {
     if (err instanceof InstanceQuotaExceededError) return 429;
     if (err instanceof InstanceCreateError) return err.status;
     if (err instanceof InstanceNotFoundError) return 404;
     if (err instanceof IncusError) return 502;
     return 500;
-}
-
-
-
-
-
-
-
-
-// -----------------------------------------------------------
-// ensureGuacamoleAccount
-// -----------------------------------------------------------
-//
-// Returns the secret this backend uses to log in AS the given
-// user, provisioning the Guacamole account if it is missing.
-//
-// The account's password used to be the user's own vu_id, so
-// anyone who could reach Guacamole could sign in as any
-// student whose number they knew. It is now a random secret
-// held only here.
-//
-// Rotation is delete-and-recreate because GuacamoleClient has
-// no password-change method. That is safe: connection grants
-// are re-checked and re-added per session by both callers, so
-// recreating the account loses nothing.
-//
-// Used by:
-//   - POST /instances/:instanceId/session — both branches
-// -----------------------------------------------------------
-
-async function ensureGuacamoleAccount(userId: string): Promise<string> {
-    const [storedSecret, guacUser] = await Promise.all([
-        Users.getGuacPassword(userId),
-        guacamole.getUser(userId),
-    ]);
-
-    // Both present and consistent — nothing to do.
-    if (storedSecret && guacUser) return storedSecret;
-
-    const secret = randomBytes(24).toString("base64url");
-
-    // A user with no stored secret still has the old vu_id-derived password on
-    // the Guacamole side, so the account has to go before it can be remade.
-    // deleteUser swallows 404, so this is safe when the account is simply gone.
-    if (guacUser) {
-        await guacamole.deleteUser(userId);
-    }
-
-    await guacamole.createUser(userId, secret);
-    await Users.setGuacPassword(userId, secret);
-
-    logger.info({ userId }, "Provisioned a Guacamole account with a random password");
-
-    return secret;
 }
 
 
@@ -177,58 +118,6 @@ router.get("/all", isAuthenticated, isAdmin, (req, res) => {
             logger.error({ err }, "Error getting all instances");
             res.status(500).json({ message: "Internal server error" });
         });
-});
-
-
-
-
-
-
-
-
-// -----------------------------------------------------------
-// ALL /instances/proxy-auth
-// -----------------------------------------------------------
-//
-// Forward-auth endpoint for the web-UI proxy
-// (virtuallab.knf.vu.lt:8888). Caddy calls this on every
-// proxied request: read the webTargetMachine cookie, verify
-// the caller owns that instance, resolve the VM's web-UI
-// target, and return it as X-Target-* headers. Any non-2xx
-// response makes Caddy deny the request.
-//
-// NOTE: must be registered before "/:instanceId" so it
-// isn't swallowed by it.
-//
-// Used by:
-//   - the Caddy endpoint container's forward_auth block
-// -----------------------------------------------------------
-
-router.all("/proxy-auth", isAuthenticated, async (req, res) => {
-    if (!req.user?.vu_id) return res.status(401).end();
-
-    const machineId = parseInt(req.cookies?.webTargetMachine, 10);
-    if (!machineId || isNaN(machineId)) return res.status(400).end();
-
-    const hasAccess = await Instances.hasAccessTo(req.user.vu_id, machineId);
-    if (!hasAccess) return res.status(403).end();
-
-    const instance = await Instances.getById(machineId);
-    if (!instance) return res.status(404).end();
-    if (instance.status !== "running") return res.status(503).end();
-
-    const template = instance.template_id
-        ? await Templates.getById(instance.template_id)
-        : null;
-    if (template?.connection_type !== "web") return res.status(403).end();
-
-    const cfg = (template.connection_config ?? {}) as Record<string, unknown>;
-    const webPort = typeof cfg.port === "number" ? cfg.port : 443;
-    const webProto = cfg.protocol === "http" ? "http" : "https";
-
-    res.setHeader("X-Target-Host", `${instance.ipv4}:${webPort}`);
-    res.setHeader("X-Target-Proto", webProto);
-    return res.status(200).end();
 });
 
 
@@ -602,211 +491,6 @@ router.post(
         }
 
         return power(res, targetInstance, "reboot");
-    },
-);
-
-
-
-
-
-
-
-
-// -----------------------------------------------------------
-// POST /instances/:instanceId/session
-// -----------------------------------------------------------
-//
-// The connect button. Starts the VM, then branches on the
-// template's connection type:
-//   web       — answers immediately; the :8888 proxy
-//               resolves the IP itself via forward-auth
-//   ssh       — Guacamole SSH connection ("<id>-ssh")
-//   guacamole — RDP connection (name = instance id),
-//               IP-refreshed if the VM moved
-// For both Guacamole paths the student's Guacamole account
-// is created on demand and granted READ on the connection;
-// the answer is a deep-link URL. In a template's connection
-// credentials, the "creatorId"/"userId" placeholders mean
-// the VM's own account: username "user" stays as written,
-// a password placeholder (or none, for RDP) becomes the
-// VM's generated password.
-//
-// Used by:
-//   - Instances.tsx / utils/instances.ts — the connect flow
-// -----------------------------------------------------------
-
-router.post(
-    "/:instanceId/session",
-    isAuthenticated,
-    validateRequest({ params: instanceIdParamSchema }),
-    async (req, res) => {
-        if (!req.user?.vu_id)
-            return res.status(401).json({ error: "Unauthorized" });
-
-        const userId = req.user?.vu_id;
-
-        const targetInstance = parseInt(req.params.instanceId as string);
-        const hasAccess = await Instances.hasAccessTo(userId, targetInstance);
-
-        if (!hasAccess) {
-            return res.status(400).json({ error: "Unauthorized" });
-        }
-
-        const instance = await Instances.getById(targetInstance);
-        if (!instance) {
-            return res.status(400).json({ error: "Instance not found" });
-        }
-
-        const template = instance.template_id
-            ? await Templates.getById(instance.template_id)
-            : null;
-
-        const connectionType = template?.connection_type ?? "guacamole";
-        const connectionConfig = template?.connection_config ?? {};
-
-        const instanceOwnerId = instance.owner_id;
-        const vmPassword = (await Instances.getPassword(instance.id)) ?? undefined;
-
-        // Idempotent: a running VM stays as it is.
-        try {
-            await Instances.power(instance.id, "start");
-        } catch (err) {
-            logger.error({ err, instanceId: instance.id }, "Could not start the VM for a session");
-            return res.status(errorStatus(err)).json({ error: "Could not start the VM" });
-        }
-
-        // web: the :8888 proxy resolves the IP itself via forward-auth, so we can
-        // return immediately. The frontend sets the webTargetMachine cookie and
-        // opens the proxy.
-        if (connectionType === "web") {
-            return res.status(200).json({ type: "web" });
-        }
-
-        const instanceIp = instance.ipv4;
-
-        if (connectionType === "ssh") {
-            const rawConfig = connectionConfig as SshConnectionConfig;
-            const isPlaceholder = (v: string | undefined) => v === "creatorId" || v === "userId";
-            const username = isPlaceholder(rawConfig.username) ? "user" : (rawConfig.username ?? "user");
-            const password = isPlaceholder(rawConfig.password) || rawConfig.password === undefined
-                ? vmPassword
-                : rawConfig.password;
-            const port = rawConfig.port ?? 22;
-
-            // Ensure Guacamole user exists, with a secret we hold
-            const guacSecret = await ensureGuacamoleAccount(userId);
-
-            const guacName = `${instance.id}-ssh`;
-            let guacConn = await guacamole.getConnectionSummary(guacName);
-            if (!guacConn) {
-                await guacamole.createSshConnection(instanceIp, guacName, {
-                    port,
-                    username,
-                    password,
-                });
-                guacConn = await guacamole.getConnectionSummary(guacName);
-            } else {
-                await guacamole.updateSshConnection(
-                    guacName,
-                    instanceIp,
-                    guacConn.identifier,
-                    { port, username, password },
-                );
-                guacConn = await guacamole.getConnectionSummary(guacName);
-            }
-
-            const guacId = guacConn?.identifier!;
-            const perms = await guacamole.getUserPerms(userId);
-            if (!(guacId in perms.connectionPermissions)) {
-                await guacamole.giveUserAccessToMachine(userId, guacId);
-            }
-
-            return res.status(200).json({
-                type: "guacamole",
-                url: await guacamole.getSessionUrl(userId, guacSecret, guacId),
-            });
-        }
-
-        // Default: guacamole (RDP) — create user only when needed
-        const guacSecret = await ensureGuacamoleAccount(userId);
-
-        const isGuacPlaceholder = (v: string | undefined) => v === "creatorId" || v === "userId";
-        const guacConfig = connectionConfig as GuacamoleConnectionConfig;
-        const guacCredentials = {
-            username: isGuacPlaceholder(guacConfig.username) ? "user" : guacConfig.username,
-            password: isGuacPlaceholder(guacConfig.password) || guacConfig.password === undefined
-                ? vmPassword
-                : guacConfig.password,
-        };
-
-        // Default: guacamole (RDP)
-        const guacName = instance.id.toString();
-        let guacConn = await guacamole.getConnectionSummary(guacName);
-        if (!guacConn) {
-            logger.info(
-                {
-                    userId: userId,
-                    instanceIp: instanceIp,
-                    instanceId: guacName,
-                    requestId: req.id || null,
-                },
-                "Creating Guacamole connection",
-            );
-
-            await guacamole.createConnection(
-                instanceIp,
-                instanceOwnerId,
-                guacName,
-                guacCredentials,
-            );
-            guacConn = await guacamole.getConnectionSummary(guacName);
-        } else {
-            const summary = await guacamole.fetchConnectionParams(
-                guacConn.identifier,
-            );
-
-            if (!summary) {
-                logger.error(
-                    `Failed to get connection summary by guacName: ${guacName}`,
-                );
-                return res.status(500).json({ error: "Server error." });
-            }
-
-            const guacIp = summary["hostname"];
-
-            if (guacIp != instanceIp) {
-                logger.info(
-                    {
-                        userId: userId,
-                        instanceIp: instanceIp,
-                        instanceId: guacName,
-                        requestId: req.id || null,
-                    },
-                    "Updating Guacamole connection IP",
-                );
-            }
-
-            await guacamole.updateConnectionIp(
-                guacName,
-                instanceOwnerId,
-                instanceIp,
-                guacConn.identifier,
-                guacCredentials,
-            );
-            guacConn = await guacamole.getConnectionSummary(guacName);
-        }
-
-        const guacId = guacConn?.identifier!;
-        const perms = await guacamole.getUserPerms(userId);
-
-        if (!(guacId in perms.connectionPermissions)) {
-            await guacamole.giveUserAccessToMachine(userId, guacId);
-        }
-
-        return res.status(200).json({
-            type: "guacamole",
-            url: await guacamole.getSessionUrl(userId, guacSecret, guacId),
-        });
     },
 );
 

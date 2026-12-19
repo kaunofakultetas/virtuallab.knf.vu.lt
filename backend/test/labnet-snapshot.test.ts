@@ -14,7 +14,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
-import { buildSnapshot, incusName, readSnapshot, sessionPortsForTemplate, tapName, vmIPv4, vmMAC } from "../src/labnet";
+import { buildSnapshot, incusName, readSnapshot, sessionPortsForTemplate, tapName, vmIPv4, vmMAC, webTarget } from "../src/labnet";
 import { migrate } from "../src/utils/migrate";
 import { freshDatabase, noDatabase } from "./pg-helper";
 
@@ -94,11 +94,15 @@ test("the database rows behind the contract read back as the contract", { skip: 
 });
 
 test("session ports follow what the connection route dials", () => {
-    assert.deepEqual(sessionPortsForTemplate("guacamole", {}), [3389]);
+    assert.deepEqual(sessionPortsForTemplate("console", {}), [], "a screen needs no network path");
     assert.deepEqual(sessionPortsForTemplate("ssh", {}), [22]);
     assert.deepEqual(sessionPortsForTemplate("ssh", { port: 2222 }), [2222]);
-    assert.deepEqual(sessionPortsForTemplate("web", {}), [80]);
+    // The :8888 proxy dials what webTarget says, so labnet opens the same port.
+    assert.deepEqual(sessionPortsForTemplate("web", {}), [443]);
+    assert.deepEqual(sessionPortsForTemplate("web", { protocol: "http" }), [80]);
     assert.deepEqual(sessionPortsForTemplate("web", { port: 8443 }), [8443]);
+    assert.deepEqual(webTarget({}), { port: 443, protocol: "https" });
+    assert.deepEqual(webTarget({ protocol: "http", port: 8080 }), { port: 8080, protocol: "http" });
     // No connection type: refused, not defaulted to RDP, so a VM never gets a
     // session port it does not use.
     assert.throws(() => sessionPortsForTemplate(null, null), /Unsupported connection type/);

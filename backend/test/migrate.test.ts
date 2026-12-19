@@ -101,6 +101,39 @@ test("migration 003 takes a V1 database to Incus", { skip: noDatabase }, async (
     }
 });
 
+// Up to 003, a Guacamole (RDP) template with credentials and a user with a
+// Guacamole password; then 004.
+test("migration 004 makes RDP templates screens and forgets Guacamole", { skip: noDatabase }, async () => {
+    const db = await freshDatabase();
+    const q = (sql: string, args: unknown[] = []) => db.pool.query(sql, args);
+    const v3 = fs.mkdtempSync(path.join(os.tmpdir(), "mig-v3-"));
+    try {
+        for (const f of ["001_initial.sql", "002_labnet.sql", "003_incus.sql"]) fs.copyFileSync(path.join(dir, f), path.join(v3, f));
+        await migrate(db.pool, v3);
+        await q("INSERT INTO users (vu_id, role, guac_password) VALUES ('s1', 'student', 'g')");
+        await q(`INSERT INTO templates (type, name, image, connection_type, connection_config) VALUES
+                 ('student_vm', 'win', 'w', 'guacamole', '{"username":"creatorId","password":"userId"}'),
+                 ('student_vm', 'kali', 'k', 'ssh', '{"port":22}')`);
+        await q(`INSERT INTO metadata (key, value) VALUES ('settings.guacamole.requestTimeoutMs', '10000')`);
+
+        assert.deepEqual(await migrate(db.pool), all.filter((v) => v > 3));
+
+        const templates = (await q("SELECT name, connection_type, connection_config FROM templates ORDER BY name")).rows;
+        assert.deepEqual(templates, [
+            { name: "kali", connection_type: "ssh", connection_config: { port: 22 } },
+            { name: "win", connection_type: "console", connection_config: {} },
+        ]);
+        await q(`INSERT INTO templates (type, name, image) VALUES ('student_vm', 'plain', 'p')`);
+        assert.equal((await q("SELECT connection_type FROM templates WHERE name = 'plain'")).rows[0].connection_type, "console");
+        const guac = await q(`SELECT 1 FROM information_schema.columns WHERE table_name = 'users' AND column_name = 'guac_password'`);
+        assert.equal(guac.rowCount, 0);
+        assert.equal((await q("SELECT count(*)::int AS n FROM metadata WHERE key LIKE 'settings.guacamole.%'")).rows[0].n, 0);
+    } finally {
+        fs.rmSync(v3, { recursive: true });
+        await db.drop();
+    }
+});
+
 test("the schema keeps every VM on a network", { skip: noDatabase }, async () => {
     const db = await freshDatabase();
     const q = (sql: string, args: unknown[] = []) => db.pool.query(sql, args);
