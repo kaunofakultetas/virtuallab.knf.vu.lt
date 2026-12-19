@@ -1,0 +1,37 @@
+# The endpoint's routes, over plain HTTP on :8080, for the end-to-end checks
+# (vite/e2e) in the scratch VM. Same shape as endpoint/Caddyfile: the SPA,
+# /api to the backend (websockets included), and /ssh/* to the ssh-bridge
+# after the backend's ssh-auth. Everything listens on the VM's loopback:
+#
+#   backend    127.0.0.1:3000  (node dist/index.js, PUBLIC_ORIGIN=http://localhost:8080)
+#   ssh-bridge 127.0.0.1:2222  (node index.mjs); reaches the VMs through labnet-access
+#   the SPA    /srv/lab/vite/dist
+#
+#   caddy run --adapter caddyfile --config e2e.Caddyfile
+
+{
+	auto_https off
+	admin off
+}
+
+:8080 {
+	handle_path /api/* {
+		reverse_proxy 127.0.0.1:3000
+	}
+
+	handle_path /ssh/* {
+		forward_auth 127.0.0.1:3000 {
+			uri /instances/ssh-auth
+			copy_headers X-Target-Host X-Target-User X-Target-Password
+		}
+		reverse_proxy 127.0.0.1:2222 {
+			header_up -Cookie
+		}
+	}
+
+	handle {
+		root * /srv/lab/vite/dist
+		try_files {path} /index.html
+		file_server
+	}
+}
