@@ -215,6 +215,11 @@ tap it installs a tc filter that drops everything at the tap's ingress: the
 host kernel never processes a frame from a VM, and `labnet`, which sees frames
 before tc, is unaffected. The filter stays on the tap while `labnet` restarts.
 
+Every other TAP on the host gets the same filter, whether or not it is in the
+table. On the lab host every TAP is a VM NIC, and the `lab` project still lets
+the backend's certificate create NICs `labnet` would not recognise (see
+[Security](#security)). Such a VM simply has no network.
+
 A frame whose source MAC does not match its port is always dropped, and so is
 anything that is not IPv4 or ARP (802.1Q-tagged frames included, which
 `AF_PACKET` sees untagged; `labnet` reads the tag from `PACKET_AUXDATA`). The
@@ -468,7 +473,7 @@ sequenceDiagram
     API->>LN: PUT /policy (snapshot with its generation)
     LN->>LN: Validate, save, then swap the table atomically
     LN-->>API: 200, revision now live
-    Note over LN: On start: load the saved snapshot.<br/>The backend pushes when GET /status<br/>shows a revision it does not expect
+    Note over LN: On start: load the saved snapshot.<br/>The backend pushes whenever GET /policy<br/>differs from the database
 ```
 
 - **Full snapshot, never a diff.** It is small (hundreds of VMs at most). Each
@@ -480,10 +485,13 @@ sequenceDiagram
   one stays live. With no snapshot at all, `labnet` forwards nothing.
 - **Saved to disk.** Every accepted snapshot is written to a local file (temp
   file, fsync, rename) before it goes live. On start `labnet` loads that file;
-  it never fetches anything. The backend pushes on its own start and whenever
-  `GET /status` shows a revision it does not expect. A restart while the
-  backend is down does not leave the lab dark, and a restart cannot lose a
-  change.
+  it never fetches anything. The backend compares `labnet`'s live policy
+  (`GET /policy`) with the database on its own start, every 10 seconds and
+  after every policy change, and pushes when they differ. That also catches a
+  `labnet` restored from an older file and edits made outside the app. After a
+  database restore the sequence is behind `labnet`'s saved generation, so the
+  backend moves it past. A restart while the backend is down does not leave
+  the lab dark, and a restart cannot lose a change.
 - **Local only.** The policy API listens on a Unix socket shared with the
   backend container. It is not reachable from the network.
 
@@ -529,7 +537,7 @@ runs the preflight.
 | --- | --- |
 | Preflight | Checks `/dev/kvm` (nested virtualization), RAM, that the pool disk is empty, DNS for the domain |
 | Packages | Installs Docker, Incus and `genisoimage` from the Debian repositories. Incus needs `genisoimage` for cloud-init seeds, and nothing else pulls it in |
-| Incus | `incus admin init --preseed`: `core.https_address` on loopback, a ZFS pool on the pool disk with `storage.images_volume` on it, a `restricted=true` `lab` project with `restricted.devices.nic=allow`, the `lab` and `legacy-bios` profiles, no managed network. Every p2p NIC sets `mtu=1500` |
+| Incus | `incus admin init --preseed`: `core.https_address` on loopback, a ZFS pool on the pool disk with `storage.images_volume` on it, a `restricted=true` `lab` project with `restricted.devices.nic=allow` and `restricted.networks.access=none` (see [Security](#security)), the `lab` and `legacy-bios` profiles, no managed network. Every p2p NIC sets `mtu=1500` |
 | Backend credentials | Creates a TLS client certificate restricted to the `lab` project and adds it to the Incus trust store |
 | Secrets | Generates `.env` with random secrets if it does not exist |
 | Host guard | Loads `labnet/host-guard.nft` and adds the `unreachable 10.200.0.0/16` fallback route. Sets `arp_ignore=1` and `arp_announce=2` |
@@ -676,11 +684,32 @@ this proposal. Mitigations:
   backend talks to Incus with a certificate restricted to the `lab` project,
   not through the Incus socket, which would be root on the host. The project
   is `restricted=true`, which blocks `raw.qemu`, disks outside the pool and
-  privileged settings. **Open gap:** p2p NICs need
-  `restricted.devices.nic=allow`. That also allows a macvlan NIC on the host's
-  uplink, so a compromised backend could put a VM on the campus network next to
-  `labnet`. Incus has no setting that allows only p2p NICs. See
-  [Open questions](#open-questions).
+  privileged settings.
+- **The NIC gap, closed in stage 3a.** p2p NICs need
+  `restricted.devices.nic=allow`, which on its own would also allow a macvlan
+  NIC on the host's uplink: a compromised backend could put a VM on the campus
+  network next to `labnet`. Incus has no p2p-only setting, but with `allow` a
+  NIC's `parent` or `network` must still be listed in
+  `restricted.networks.access`. The `lab` project sets that to `none`, a name
+  no network has. Tested as the restricted certificate on Incus 6.0.4:
+
+  | Attempt | Result |
+  | --- | --- |
+  | p2p NIC, `host_name=lnt-*` | Allowed |
+  | macvlan, ipvlan, bridged, physical or sriov with a parent; any managed `network=` | Refused: "Network not allowed in project", also through the project's profile |
+  | Proxy, unix-char, USB devices; a disk not backed by the pool; `raw.qemu` | Refused |
+  | Changing the project's `restricted.*`, other projects, server settings | Refused |
+  | routed NIC without a parent; p2p with another name or with `ipv4.routes` | **Allowed** |
+
+  The last row cannot reach the campus at layer 2, but it is a TAP on the host
+  that `labnet` would not have recognised, so its frames reached the host
+  kernel. `labnet` therefore puts its ingress drop on every TAP on the host, not
+  only those in the policy: a routed VM that reached the host before `labnet`
+  started could not once it ran, and still could not after `labnet` stopped.
+  The backend's Incus client also builds the only NIC itself, so it never asks
+  for any other kind. What remains: a VM started while `labnet` has never run
+  is open until `labnet` starts, so the installer starts `labnet` before
+  Incus (stage 4).
 - **Small dependency set.** `vishvananda/netlink` (tc, links, addresses) in
   stage 1; gVisor `netstack` in stage 2, pinned to a commit of its generated
   `go` branch (tagged versions do not build without Bazel; CI checks the pin),
@@ -732,7 +761,7 @@ current one keeps running until the switch.
 | **0. Prove the unknowns** (done 2026-12-19: go, see [Stage 0 results](#stage-0-results)) | A throwaway Debian + Incus VM. A 100-line spike that forwards frames between two VM taps with `AF_PACKET`, measured with `iperf`. Export one Kali and one Windows template and boot them with `legacy-bios`. Check cloud-init on both, and one e1000 template | Every stage 0 belief has an answer, and throughput is known. Go or no-go | A scratch VM |
 | **1. `labnet` switch** (done 2026-12-19) | CI workflow. Port table, within-group switching, ARP, DHCP, the Access path, the policy API with its saved snapshot, per-tap rate limits. Namespace test suite | The suite passes for same-group, cross-group, spoofing and Access rows | Laptop and CI only |
 | **2. `labnet` egress** (done 2026-12-19) | DNS, the egress proxy, peering, drop counters, the per-port decision log, fuzzing | The suite covers every row of the isolation table | Laptop and CI only |
-| **3. Backend** | Incus client in place of the Proxmox client. MAC and address allocation. Snapshot push. Schema changes. Template form lists Incus images. Per-VM traffic view in the admin UI. Delete the mode switch. The stage 3 items from [Improvements bundled with V2](#improvements-bundled-with-v2) | Backend tests pass against a local Incus | The repository |
+| **3. Backend** (3a done 2026-12-19: Incus client, migrations, policy push) | Incus client in place of the Proxmox client. MAC and address allocation. Snapshot push. Schema changes. Template form lists Incus images. Per-VM traffic view in the admin UI. Delete the mode switch. The stage 3 items from [Improvements bundled with V2](#improvements-bundled-with-v2) | Backend tests pass against a local Incus | The repository |
 | **4. Installer** | `install.sh`, the single Compose stack with `labnet` and `vm-web-proxy`, `import-template.sh`, `backup.sh` with its nightly timer, restore | A fresh VM goes from nothing to a student opening a remote desktop with one command | A scratch VM |
 | **5. Development host** | Rebuild `172.16.0.34` with the installer. Import all templates. Run the isolation matrix on real VMs. Soak with real use | A week without a network incident. Every template passes its test | Development |
 | **6. Production cutover** | Prepare Windows templates on the current host and export all templates. Run `install.sh` on a **new Hyper-V VM**. Import templates, restore the Postgres dump, run the isolation matrix. Point DNS at the new VM | The matrix passes and one real class has run | A new production VM |
@@ -759,7 +788,7 @@ same code, so they are done on the same branch.
 | **CI** | No workflows. Tests run only when someone remembers | A workflow on every push: backend tests and type-check, frontend lint and build, `labnet` unit tests, fuzz seeds and the namespace suite | 1 |
 | **Frontend tests** | None | A few end-to-end checks: log in, create a VM, open a session, copy the password, admin edits a profile | 3 |
 | **Scheduled backups** | Postgres is dumped only during a deploy | `scripts/backup.sh` runs nightly from a systemd timer and keeps the last 14 days on the host. Nothing is copied off the host | 4 |
-| **Migrations** | Idempotent `ALTER` statements appended to `schema.sql` | Numbered SQL files and a small runner that records what has been applied. `schema.sql` becomes migration 1 | 3 |
+| **Migrations** | Idempotent `ALTER` statements appended to `schema.sql` | Numbered SQL files and a small runner that records what has been applied. `schema.sql` becomes migration 1 (done in 3a) | 3 |
 | **Wedged remote desktop** | xrdp on Kali clones intermittently rejects the handshake until the guest is rebooted. Cause unknown | The console does not use xrdp, so the session keeps working. A "reboot" action on the instance page | 3 |
 | **Smaller instance routes** | `instances.route.ts` is 1,164 lines mixing routing, caching and provisioning | Provisioning moves to its own module when it is rewritten for Incus. The route file only routes | 3 |
 
@@ -812,16 +841,18 @@ Other findings, for stage 4 and the template migration:
 
 ## Open questions
 
-- **How to close the macvlan gap.** The backend's certificate needs
-  `restricted.devices.nic=allow` for p2p NICs, which also allows macvlan onto the
-  host's uplink. Options: a profile-only NIC the backend cannot change, an
-  Incus patch that adds a p2p-only restriction, or a check in the backend's Incus
-  client (which only helps until the backend is compromised).
+- **How to close the macvlan gap.** Closed in stage 3a by
+  `restricted.networks.access=none` on the `lab` project, plus `labnet` closing
+  every TAP on the host. See [Security](#security).
 - **Should DNS follow the allowlist?** Decided in stage 2: no. Any name
   resolves, as today, because lab tools resolve names they never connect to.
   DNS stays a possible tunnelling channel through the campus resolver, as it is
   today.
-- **Address assignment.** Should a VM's address be derived (slot plus
-  sequence), or picked as the lowest free address in the group and stored?
+- **Address assignment.** Decided in stage 3a: the lowest free host number in
+  the group's /24, taken in the transaction that creates the instance and
+  stored as `instances.ip_host`, so freed addresses are reused. The VM's
+  address (`10.200.<slot>.<host>`), MAC (`02:00:0a:c8:<slot>:<host>`), tap
+  (`lnt-<id in base 36>`) and Incus name (`lab-<id in base 36>`) are derived,
+  so none of them can disagree with its group.
 - **More than one host.** Everything here assumes one machine, as today. A
   second host would need a tunnel between `labnet` instances. Out of scope.
