@@ -8,8 +8,8 @@
 //  silently there.
 //
 //  Used by:
-//    - test/migrate.test.ts
-//    - test/labnet-snapshot.test.ts
+//    - test/migrate.test.ts, test/labnet-snapshot.test.ts,
+//      test/labnet-push.test.ts, test/instance-lifecycle.test.ts
 // -----------------------------------------------------------
 
 import { randomBytes } from "node:crypto";
@@ -23,7 +23,7 @@ if (!url && process.env.CI) {
 // For test(name, { skip: noDatabase }, ...).
 export const noDatabase: string | false = url ? false : "TEST_DATABASE_URL is not set";
 
-export async function freshDatabase(): Promise<{ pool: pg.Pool; drop: () => Promise<void> }> {
+export async function freshDatabase(): Promise<{ pool: pg.Pool; url: string; drop: () => Promise<void> }> {
     const name = `vl_t_${randomBytes(4).toString("hex")}`;
     const admin = new pg.Client({ connectionString: url });
     await admin.connect();
@@ -34,6 +34,7 @@ export async function freshDatabase(): Promise<{ pool: pg.Pool; drop: () => Prom
     const pool = new pg.Pool({ connectionString: u.toString() });
     return {
         pool,
+        url: u.toString(),
         drop: async () => {
             await pool.end();
             const a = new pg.Client({ connectionString: url });

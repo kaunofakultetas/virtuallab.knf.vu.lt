@@ -128,77 +128,50 @@ export const vlabInstancesExpiredRemovedTotal = new Counter({
 
 
 // -----------------------------------------------------------
-// Proxmox — gauges refreshed by the poller's pollProxmox
-// pass from /cluster/resources; the error counter is
-// incremented by proxmox/api.ts per failed call
+// Incus — the lab VMs as Incus reports them, refreshed by
+// the poller's pollIncus pass (one GET /1.0/instances per
+// poll); the error counter is incremented by incus.ts per
+// failed call. Host CPU, memory and storage are outside the
+// backend's restricted certificate (a node exporter, stage 4).
 // -----------------------------------------------------------
 
-export const proxmoxNodeUp = new Gauge({
-    name: "proxmox_node_up",
-    help: "1 if the Proxmox node reports online, 0 otherwise",
-    labelNames: ["node"] as const,
+export const incusUp = new Gauge({
+    name: "incus_up",
+    help: "1 if the last Incus poll succeeded, 0 otherwise",
     registers: [registry],
 });
 
-export const proxmoxNodeCpuRatio = new Gauge({
-    name: "proxmox_node_cpu_ratio",
-    help: "Proxmox node CPU usage ratio (0-1)",
-    labelNames: ["node"] as const,
-    registers: [registry],
-});
-
-export const proxmoxNodeMemBytes = new Gauge({
-    name: "proxmox_node_mem_bytes",
-    help: "Proxmox node memory in bytes",
-    labelNames: ["node", "kind"] as const,
-    registers: [registry],
-});
-
-export const proxmoxStorageBytes = new Gauge({
-    name: "proxmox_storage_bytes",
-    help: "Proxmox storage usage in bytes",
-    labelNames: ["node", "storage", "kind"] as const,
-    registers: [registry],
-});
-
-export const proxmoxVmsTotal = new Gauge({
-    name: "proxmox_vms_total",
-    help: "Total Proxmox VMs visible to the backend, grouped by status",
+export const incusVmsTotal = new Gauge({
+    name: "incus_vms_total",
+    help: "Lab VMs in Incus, grouped by status",
     labelNames: ["status"] as const,
     registers: [registry],
 });
 
-export const proxmoxVmCpuRatio = new Gauge({
-    name: "proxmox_vm_cpu_ratio",
-    help: "Proxmox VM CPU usage ratio (0-1)",
-    labelNames: ["vmid", "name"] as const,
+export const incusVmCpuSecondsTotal = new Gauge({
+    name: "incus_vm_cpu_seconds_total",
+    help: "CPU time a lab VM has used (counter-like gauge sourced from Incus)",
+    labelNames: ["vm"] as const,
     registers: [registry],
 });
 
-export const proxmoxVmMemBytes = new Gauge({
-    name: "proxmox_vm_mem_bytes",
-    help: "Proxmox VM memory in bytes",
-    labelNames: ["vmid", "name", "kind"] as const,
+export const incusVmMemBytes = new Gauge({
+    name: "incus_vm_mem_bytes",
+    help: "A lab VM's memory in bytes",
+    labelNames: ["vm", "kind"] as const,
     registers: [registry],
 });
 
-export const proxmoxVmUptimeSeconds = new Gauge({
-    name: "proxmox_vm_uptime_seconds",
-    help: "Proxmox VM uptime in seconds",
-    labelNames: ["vmid", "name"] as const,
+export const incusVmDiskBytes = new Gauge({
+    name: "incus_vm_disk_bytes",
+    help: "A lab VM's root disk usage in bytes",
+    labelNames: ["vm"] as const,
     registers: [registry],
 });
 
-export const proxmoxVmNetBytesTotal = new Gauge({
-    name: "proxmox_vm_net_bytes_total",
-    help: "Proxmox VM cumulative network bytes (counter-like gauge sourced from /cluster/resources)",
-    labelNames: ["vmid", "name", "direction"] as const,
-    registers: [registry],
-});
-
-export const proxmoxApiErrorsTotal = new Counter({
-    name: "proxmox_api_errors_total",
-    help: "Errors returned by the Proxmox API client",
+export const incusApiErrorsTotal = new Counter({
+    name: "incus_api_errors_total",
+    help: "Errors returned by the Incus API client",
     labelNames: ["op"] as const,
     registers: [registry],
 });

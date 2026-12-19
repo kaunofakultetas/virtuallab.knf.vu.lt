@@ -2,7 +2,7 @@
 //  [*] Admin — one template's detail page
 //
 //  Renders the template the router loader fetched, with
-//  edit (TemplateFormDialog), validate (the Proxmox-side
+//  edit (TemplateFormDialog), validate (the Incus-side
 //  probe) and delete actions. A loader result cannot be
 //  refetched without navigating, so successful edits are
 //  kept in a local `overrides` map layered over the loader
@@ -50,10 +50,11 @@ const templateTypeOptions = ["student_vm", "lab_vm"];
 const emptyFormValues: TemplateFormValues = {
     name: "",
     type: "",
-    proxmox_id: "",
+    image: "",
+    cpu: "2",
+    memory_mib: "4096",
     description: "",
     visible_to_students: false,
-    nic_model: "virtio",
     connection_type: "guacamole",
     guac_username_mode: "creatorId",
     guac_username_custom: "",
@@ -89,7 +90,7 @@ export default function TemplateDetails() {
             Boolean(
                 editValues.name.trim() &&
                     editValues.type.trim() &&
-                    editValues.proxmox_id.trim(),
+                    editValues.image.trim(),
             ),
         [editValues],
     );
@@ -108,10 +109,11 @@ export default function TemplateDetails() {
         setEditValues({
             name: template.name ?? "",
             type: template.type ?? "",
-            proxmox_id: template.proxmox_id ? String(template.proxmox_id) : "",
+            image: template.image ?? "",
+            cpu: template.cpu ? String(template.cpu) : "",
+            memory_mib: template.memory_mib ? String(template.memory_mib) : "",
             description: template.description ?? "",
             visible_to_students: Boolean(template.visible_to_students),
-            nic_model: template.nic_model ?? "virtio",
             connection_type: connType,
             guac_username_mode: connType === "guacamole" ? detectMode(cfg.username) : "creatorId",
             guac_username_custom: connType === "guacamole" && detectMode(cfg.username) === "custom" ? (cfg.username ?? "") : "",
@@ -151,6 +153,13 @@ export default function TemplateDetails() {
         return cfg;
     };
 
+    // Blank size fields are left out, so the backend keeps its default
+    // (create) or the stored value (edit).
+    const buildSize = (values: TemplateFormValues) => ({
+        cpu: values.cpu ? Number(values.cpu) : undefined,
+        memory_mib: values.memory_mib ? Number(values.memory_mib) : undefined,
+    });
+
     const handleEdit = async () => {
         if (!isEditValid) {
             return;
@@ -160,10 +169,10 @@ export default function TemplateDetails() {
             const payload = {
                 name: editValues.name.trim(),
                 type: editValues.type.trim(),
-                proxmox_id: editValues.proxmox_id.trim(),
+                image: editValues.image.trim(),
+                ...buildSize(editValues),
                 description: editValues.description.trim(),
                 visible_to_students: editValues.visible_to_students,
-                nic_model: editValues.nic_model,
                 connection_type: editValues.connection_type,
                 connection_config: buildConnectionConfig(editValues),
             };
@@ -300,18 +309,18 @@ export default function TemplateDetails() {
                             </Box>
                             <Box>
                                 <Typography variant="caption" color="text.secondary">
-                                    Proxmox ID
+                                    Image alias
                                 </Typography>
                                 <Typography variant="body2" sx={{ fontWeight: 600 }}>
-                                    {template.proxmox_id ?? "-"}
+                                    {template.image ?? "-"}
                                 </Typography>
                             </Box>
                             <Box>
                                 <Typography variant="caption" color="text.secondary">
-                                    Network adapter
+                                    Size
                                 </Typography>
                                 <Typography variant="body2" sx={{ fontWeight: 600 }}>
-                                    {template.nic_model ?? "virtio"}
+                                    {template.cpu ?? "-"} CPU · {template.memory_mib ?? "-"} MiB
                                 </Typography>
                             </Box>
                             <Box>

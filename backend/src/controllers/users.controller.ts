@@ -7,10 +7,9 @@
 //  is what passwordLogin and getProfile branch on.
 //
 //  delete() is the heavyweight, and its ORDER is the whole
-//  design: two foreign keys to users(vu_id) are ON DELETE
-//  RESTRICT, so the blockers are cleared (audit rows
-//  reattributed, network groups released) before the DELETE
-//  is attempted. A failed instance delete is fatal; a failed
+//  design: the user's instances (and their VMs) are deleted
+//  first, and their empty groups go with the user. A failed
+//  instance delete is fatal; a failed
 //  Guacamole cleanup only logs, since the DB row is gone by
 //  then and nothing else can retry it.
 //
@@ -20,8 +19,6 @@
 
 import { ExtendedUser, User, UserRole } from "@/types/auth";
 import { Instances } from "@/controllers/instances.controller";
-import { DELETED_USER_PRINCIPAL } from "@/controllers/deleted-user-principal";
-import { releaseNetworkGroupAfterInstance } from "@/network/provisioning-teardown";
 import { pool } from "@/utils/db";
 import { logger } from "@/utils/logger";
 import { guacamole } from "@/guacamole";
@@ -137,18 +134,11 @@ export const Users = {
         ]);
     },
 
-    // Ordered so the DELETE can actually succeed. Two foreign keys to
-    // users(vu_id) are ON DELETE RESTRICT, and the previous order cleared
-    // neither: it destroyed the VMs first and only then ran a DELETE that was
-    // guaranteed to fail for any real user, leaving the account -- and its
-    // still-valid 24 h sessions -- behind with nothing to own.
-    //
-    //   network_reconciliation_attempts.requested_by  — never deleted anywhere,
-    //       and every user who provisioned an isolated VM owns rows. Cleared in
-    //       step 2 by reattributing them to the tombstone principal.
-    //   network_groups.owner_id                       — cleared in step 3, by
-    //       releasing each group. deleteInstance alone only drops `planned`
-    //       groups, so a user whose group ever reached `active` was undeletable.
+    // Ordered so the DELETE can succeed: the user's VMs go first (deleting
+    // the last one in a group deletes the group), and any group left behind
+    // empty goes with the user (ON DELETE CASCADE). A group that still has an
+    // instance blocks the delete (instances -> groups is RESTRICT), so a VM
+    // that could not be destroyed is never orphaned.
     async delete(vu_id: string): Promise<boolean> {
         // 1. Nothing to destroy for an account that is not there. Checked first
         //    so a mistyped vu_id cannot delete somebody's VMs and then 404.
@@ -158,18 +148,8 @@ export const Users = {
         );
         if (existing.rowCount === 0) return false;
 
-        // 2. Reattribute the audit trail rather than deleting it: the
-        //    reconciliations really did happen, they just no longer belong to a
-        //    live account.
-        await pool.query(
-            `UPDATE network_reconciliation_attempts
-                SET requested_by = $2
-              WHERE requested_by = $1`,
-            [vu_id, DELETED_USER_PRINCIPAL],
-        );
-
-        // 3. The irreversible step. Each instance is destroyed and then its
-        //    network group released, which is what frees the second FK.
+        // 2. The irreversible step: each instance, its VM and (with the last
+        //    one) its group.
         const ownedInstances = await Instances.getAllForUser(vu_id);
 
         for (const instance of ownedInstances) {
@@ -182,14 +162,6 @@ export const Users = {
                 );
                 throw new Error("Failed to delete user instances");
             }
-
-            // Attributed to the tombstone, NOT to vu_id: this records a new
-            // reconciliation attempt, and naming the departing user would
-            // recreate the very FK rows step 2 just cleared.
-            await releaseNetworkGroupAfterInstance(
-                instance.network_group_id,
-                DELETED_USER_PRINCIPAL,
-            );
         }
 
         const removed = await pool.query(`DELETE FROM users WHERE vu_id = $1`, [

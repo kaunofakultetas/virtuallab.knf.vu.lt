@@ -12,9 +12,10 @@ http:
       {
         "name": "Kali Linux",
         "type": "student_vm",
-        "proxmox_id": "9000",
-        "description": "Kali Linux attackbox",
-        "nic_model": "virtio"
+        "image": "attacker-kali-template",
+        "cpu": 2,
+        "memory_mib": 4096,
+        "description": "Kali Linux attackbox"
       }
   auth: inherit
 

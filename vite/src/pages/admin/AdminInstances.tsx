@@ -67,10 +67,9 @@ const statusColor: Record<string, "success" | "warning" | "error" | "default"> =
         stopped: "error",
         suspended: "warning",
         unknown: "default",
-        // Lifecycle states that live outside the Proxmox `status` column --
+        // Lifecycle state that lives outside the Incus `status` column --
         // see displayStatus() in utils/instances.
         provisioning: "warning",
-        quarantined: "error",
     };
 
 const typeLabel: Record<string, string> = {
@@ -276,7 +275,7 @@ export default function AdminInstances() {
 
     const handleCopyIp = async (instance: Instance) => {
         setCopyingIpId(String(instance.id));
-        const result = await copyInstanceIp(instance.id);
+        const result = await copyInstanceIp(instance);
         setSnackbar(
             result.ok
                 ? { message: `Copied: ${result.ip}`, severity: "success" }
@@ -442,14 +441,13 @@ export default function AdminInstances() {
                             <TableCell>Status</TableCell>
                             <TableCell>Network</TableCell>
                             <TableCell>Runtime</TableCell>
-                            <TableCell>Proxmox ID</TableCell>
                             <TableCell align="right">Actions</TableCell>
                         </TableRow>
                     </TableHead>
                     <TableBody>
                         {fetching ? (
                             <TableRow>
-                                <TableCell colSpan={8}>
+                                <TableCell colSpan={7}>
                                     <Box
                                         sx={{
                                             display: "flex",
@@ -463,7 +461,7 @@ export default function AdminInstances() {
                             </TableRow>
                         ) : filteredInstances.length === 0 ? (
                             <TableRow>
-                                <TableCell colSpan={8}>
+                                <TableCell colSpan={7}>
                                     <Typography
                                         variant="body2"
                                         color="text.secondary"
@@ -571,17 +569,6 @@ export default function AdminInstances() {
                                                 {formatRunUntil(
                                                     instance.run_until,
                                                 )}
-                                            </Typography>
-                                        </TableCell>
-                                        <TableCell>
-                                            <Typography
-                                                variant="caption"
-                                                sx={{
-                                                    fontFamily: "monospace",
-                                                    color: "text.secondary",
-                                                }}
-                                            >
-                                                {instance.proxmox_id}
                                             </Typography>
                                         </TableCell>
                                         <TableCell align="right">

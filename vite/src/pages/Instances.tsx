@@ -67,10 +67,9 @@ const statusColor: Record<string, "success" | "warning" | "error" | "default"> =
         stopped: "error",
         suspended: "warning",
         unknown: "default",
-        // Lifecycle states that live outside the Proxmox `status` column --
+        // Lifecycle state that lives outside the Incus `status` column --
         // see displayStatus() in utils/instances.
         provisioning: "warning",
-        quarantined: "error",
     };
 
 // Cookies ignore ports, so this rides along to the :8888 proxy where the
@@ -299,7 +298,7 @@ export default function Instances() {
 
     const handleCopyIp = async (instance: Instance) => {
         setCopyingIpId(String(instance.id));
-        const result = await copyInstanceIp(instance.id);
+        const result = await copyInstanceIp(instance);
         setSnackbar(
             result.ok
                 ? { message: `Copied: ${result.ip}`, severity: "success" }

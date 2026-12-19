@@ -22,9 +22,9 @@ test("a plain hostname is accepted and normalised", () => {
 });
 
 test("anything that is not a bare hostname is refused", () => {
-    // Squid is handed these as dstdomain and ssl::server_name values. A scheme,
-    // port or path would either widen the allowlist or fail to parse on the
-    // Gateway, after the apply, where it is expensive to discover.
+    // labnet matches these against TLS server names and Host headers. A
+    // scheme, port or path would widen the allowlist or make labnet refuse the
+    // whole policy.
     for (const invalid of [
         "https://example.com",
         "example.com/path",
@@ -37,6 +37,10 @@ test("anything that is not a bare hostname is refused", () => {
         "",
         "-example.com",
         "example-.com",
+        // labnet refuses these, and with them the whole policy.
+        "1.2.3.4",
+        "example.123",
+        "a".repeat(64) + ".com",
     ]) {
         assert.equal(
             domainSchema.safeParse(invalid).success,

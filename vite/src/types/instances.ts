@@ -10,46 +10,41 @@
 //      pages/admin/AdminInstances.tsx, utils/instances.ts
 // -----------------------------------------------------------
 
-export type ProxmoxStatus = "running" | "stopped" | "suspended" | "unknown";
+// "unknown" is not something the API sends; it is the client's fallback
+// for a row whose status is missing (see displayStatus in utils/instances).
+export type VmStatus = "running" | "stopped" | "suspended" | "unknown";
 
 export interface Instance {
     id: number;
     owner_id: string;
     template_id: number;
-    proxmox_id: string;
     name: string;
-    status: ProxmoxStatus;
-    data: {
-        ip_address: string;
-    };
+    status: VmStatus;
     created_at: string;
     run_until: string | null;
 
-    // Non-null only while the VM is still being cloned and started. The backend
-    // writes the row before the clone so quotas can count in-flight creates, so
-    // a row can exist for ~30 s before it describes a real machine.
+    // Non-null only while the VM is still being built and started. The backend
+    // writes the row first so quotas can count in-flight creates, so a row can
+    // exist for a while before it describes a real machine.
     provisioning_started_at: string | null;
 
-    // The VM's firewall policy could not be applied and the VM could not then
-    // be removed, so it may be running unfiltered. Start and session are
-    // refused server-side; the UI hides the buttons to match.
-    quarantined: boolean;
+    network_group_id: number;
+    network_group_slot: number;
+    ip_host: number;
+    // The VM's address, 10.200.<network_group_slot>.<ip_host>.
+    ipv4: string;
+    profile_id: number;
+    profile_name: string;
 
-    network_group_id: number | null;
-    network_group_state: string | null;
-    // Null when the instance sits on the shared bridge rather than a reserved
-    // per-group VLAN, which is how `legacy` and `dry-run` mode provision.
-    network_group_vlan_tag: number | null;
-    network_group_subnet_cidr: string | null;
-    profile_id: number | null;
-    profile_name: string | null;
+    // Only on GET /instances/:id, for the owner or an admin.
+    vm_password?: string;
 }
 
 export interface Template {
     id: number;
     name: string;
     type: string;
-    proxmox_id: string | number;
+    image: string;
     description?: string;
     visible_to_students?: boolean;
 }

@@ -2,54 +2,40 @@
 //  [*] Types — instances
 //
 //  The instance row as the API serves it: the DB columns
-//  plus the network-group columns the instance queries join
-//  in. `proxmox_id` is a string here even though Proxmox
-//  VMIDs are numeric — it comes straight from the DB column.
+//  plus the group and profile columns the queries join in,
+//  and the VM's address, derived from the group's slot and
+//  the instance's host number (10.200.<slot>.<ip_host>).
 //
 //  Used by:
 //    - instances.controller.ts, instances.route.ts
 // -----------------------------------------------------------
 
-export type ProxmoxStatus = "running" | "stopped" | "suspended";
-
-// The JSONB `data` column; the guest IP lands here once observed.
-export interface InstanceData {
-    ip_address: string;
-}
+export type VmStatus = "running" | "stopped" | "suspended";
 
 export interface Instance {
     id: number;
     owner_id: string;
     template_id: number;
-    proxmox_id: string;
 
     name: string;
-    status: ProxmoxStatus;
-    data: InstanceData;
+    status: VmStatus;
 
     created_at: Date;
     run_until: Date | null;
 
-    // Non-NULL only while the VM is being cloned and started. The row is
-    // written before the clone so quotas and the network state machine can see
-    // an in-flight create; this is what distinguishes a reservation from a
-    // finished instance.
+    // Non-NULL only while the VM is being built and started. The row is
+    // written first, so quotas and addresses see an in-flight create.
     provisioning_started_at: Date | null;
 
-    // The VM could not be given its firewall policy and could not then be
-    // destroyed, so it may be running unfiltered. Start and session refuse it.
-    quarantined: boolean;
+    network_group_id: number;
+    network_group_slot: number;
+    ip_host: number;
+    ipv4: string;
+    profile_id: number;
+    profile_name: string;
 
-    network_group_id: number | null;
-    network_group_state: string | null;
-
-    // Null whenever the group holds no allocation: an instance provisioned in
-    // `legacy` or `dry-run` mode sits on the shared bridge, and its group stays
-    // `planned` with no VLAN or subnet of its own.
-    network_group_vlan_tag: number | null;
-    network_group_subnet_cidr: string | null;
-    profile_id: number | null;
-    profile_name: string | null;
+    // Only on GET /instances/:id, for the owner or an admin.
+    vm_password?: string;
 }
 
 export type CreateInstanceDTO = {

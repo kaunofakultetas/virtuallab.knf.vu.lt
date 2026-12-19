@@ -62,39 +62,69 @@ test("a failing migration leaves nothing behind", { skip: noDatabase }, async ()
     }
 });
 
-test("labnet constraints: slots, host numbers, allocation", { skip: noDatabase }, async () => {
+// A database from before stage 3b: V1 groups, Proxmox instances, the
+// production template VMIDs and V1 settings, then everything up to 003.
+test("migration 003 takes a V1 database to Incus", { skip: noDatabase }, async () => {
+    const db = await freshDatabase();
+    const q = (sql: string, args: unknown[] = []) => db.pool.query(sql, args);
+    const v1 = fs.mkdtempSync(path.join(os.tmpdir(), "mig-v1-"));
+    try {
+        for (const f of ["001_initial.sql", "002_labnet.sql"]) fs.copyFileSync(path.join(dir, f), path.join(v1, f));
+        await migrate(db.pool, v1);
+        await q("INSERT INTO users (vu_id, role) VALUES ('s1', 'student')");
+        const profile = (await q("SELECT id FROM lab_profiles WHERE is_default")).rows[0].id;
+        await q(`INSERT INTO network_groups (owner_id, profile_id, state, vlan_tag, vnet_name, subnet_cidr)
+                 VALUES ('s1', $1, 'active', 2005, 'lab2005', '10.200.5.0/24')`, [profile]);
+        await q(`INSERT INTO templates (type, name, proxmox_id) VALUES ('student_vm', 'kali', '9000'), ('student_vm', 'other', '1234')`);
+        await q(`INSERT INTO instances (owner_id, template_id, proxmox_id, network_group_id, ip_host)
+                 SELECT 's1', min(id), '10001', (SELECT id FROM network_groups), 2 FROM templates`);
+        await q(`INSERT INTO metadata (key, value) VALUES ('settings.network.mode', '"active"')`);
+
+        assert.deepEqual(await migrate(db.pool), all.filter((v) => v > 2));
+
+        assert.equal((await q("SELECT count(*)::int AS n FROM instances")).rows[0].n, 0);
+        assert.equal((await q("SELECT count(*)::int AS n FROM network_groups")).rows[0].n, 0);
+        const templates = (await q("SELECT name, image, cpu, memory_mib FROM templates ORDER BY name")).rows;
+        assert.deepEqual(templates, [
+            { name: "kali", image: "attacker-kali-template", cpu: 2, memory_mib: 4096 },
+            { name: "other", image: "1234", cpu: 2, memory_mib: 4096 },
+        ]);
+        await q(`INSERT INTO templates (type, name, image) VALUES ('student_vm', 'kali again', 'attacker-kali-template')`);
+        assert.equal((await q("SELECT to_regclass('network_reconciliation_attempts') AS t")).rows[0].t, null);
+        assert.equal((await q("SELECT count(*)::int AS n FROM metadata WHERE key LIKE 'settings.network.%'")).rows[0].n, 0);
+        const slot = (await q(`SELECT is_generated, is_nullable FROM information_schema.columns
+                                WHERE table_name = 'network_groups' AND column_name = 'slot'`)).rows[0];
+        assert.deepEqual(slot, { is_generated: "NEVER", is_nullable: "NO" });
+    } finally {
+        fs.rmSync(v1, { recursive: true });
+        await db.drop();
+    }
+});
+
+test("the schema keeps every VM on a network", { skip: noDatabase }, async () => {
     const db = await freshDatabase();
     const q = (sql: string, args: unknown[] = []) => db.pool.query(sql, args);
     try {
         await migrate(db.pool);
-        await q("INSERT INTO users (vu_id, role) VALUES ('s1', 'student'), ('s2', 'student'), ('s3', 'student')");
-        await q("INSERT INTO lab_profiles (name) VALUES ('p')");
-        const group = async (owner: string, vlan: number) => (await q(
-            `INSERT INTO network_groups (owner_id, profile_id, state, vlan_tag, vnet_name, subnet_cidr)
-             VALUES ($1, (SELECT id FROM lab_profiles WHERE name = 'p'), 'creating', $2::int, 'lab' || $2::text, $3::cidr)
-             RETURNING id, slot`, [owner, vlan, `10.200.${vlan - 2000}.0/24`])).rows[0];
+        await q("INSERT INTO users (vu_id, role) VALUES ('s1', 'student'), ('s2', 'student')");
+        const profile = (await q("SELECT id FROM lab_profiles WHERE is_default")).rows[0].id;
+        const group = (owner: string, slot: number) =>
+            q(`INSERT INTO network_groups (owner_id, profile_id, slot) VALUES ($1, $2, $3) RETURNING id`, [owner, profile, slot]);
+        const g = (await group("s1", 0)).rows[0].id;
+        await assert.rejects(group("s2", 255), /network_groups_slot_range/);
+        await assert.rejects(group("s2", 0), /network_groups_slot_key/);
+        const vm = (ipHost: number | null) =>
+            q(`INSERT INTO instances (owner_id, network_group_id, ip_host, vm_password) VALUES ('s1', $1, $2, 'pw') RETURNING id`, [g, ipHost]);
+        await vm(2);
+        for (const bad of [1, 255]) await assert.rejects(vm(bad), /instances_ip_host_range/);
+        await assert.rejects(vm(2), /instances_group_ip_host_key/);
+        await assert.rejects(vm(null), /null value in column "ip_host"/);
+        await assert.rejects(q("DELETE FROM network_groups WHERE id = $1", [g]), /instances_network_group_id_fkey/);
 
-        const g = await group("s1", 2005);
-        assert.equal(g.slot, 5);
-        await assert.rejects(group("s2", 2255), /network_groups_slot_range/);
-
-        // The allocation subquery from instances.controller.ts.
-        const alloc = async (groupId: number | null) => (await q(
-            `INSERT INTO instances (owner_id, proxmox_id, name, network_group_id, ip_host)
-             VALUES ('s1', '0', 'vm', $1::int,
-                (SELECT min(h) FROM generate_series(2, 254) h
-                  WHERE $1::int IS NOT NULL
-                    AND NOT EXISTS (SELECT 1 FROM instances WHERE network_group_id = $1 AND ip_host = h)))
-             RETURNING id, ip_host`, [groupId])).rows[0];
-        const a = await alloc(g.id), b = await alloc(g.id), c = await alloc(g.id);
-        assert.deepEqual([a.ip_host, b.ip_host, c.ip_host], [2, 3, 4]);
-        await q("DELETE FROM instances WHERE id = $1", [b.id]);
-        assert.equal((await alloc(g.id)).ip_host, 3, "the lowest gap is reused");
-        assert.equal((await alloc(null)).ip_host, null, "no group, no address");
-
-        await assert.rejects(q("UPDATE instances SET ip_host = 1 WHERE id = $1", [a.id]), /instances_ip_host_range/);
-        await assert.rejects(q("UPDATE instances SET ip_host = 255 WHERE id = $1", [a.id]), /instances_ip_host_range/);
-        await assert.rejects(q("UPDATE instances SET ip_host = 4 WHERE id = $1", [a.id]), /instances_group_ip_host_key/);
+        // An empty group goes with its owner.
+        await group("s2", 1);
+        await q("DELETE FROM users WHERE vu_id = 's2'");
+        assert.equal((await q("SELECT count(*)::int AS n FROM network_groups")).rows[0].n, 1);
     } finally {
         await db.drop();
     }

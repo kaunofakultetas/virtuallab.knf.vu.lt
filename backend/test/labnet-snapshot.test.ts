@@ -14,7 +14,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
-import { buildSnapshot, incusName, readSnapshot, tapName, vmIPv4, vmMAC } from "../src/labnet";
+import { buildSnapshot, incusName, readSnapshot, sessionPortsForTemplate, tapName, vmIPv4, vmMAC } from "../src/labnet";
 import { migrate } from "../src/utils/migrate";
 import { freshDatabase, noDatabase } from "./pg-helper";
 
@@ -77,21 +77,13 @@ test("the database rows behind the contract read back as the contract", { skip: 
                  VALUES (101, 'open', true, false), (102, 'closed', false, false)`);
         await q(`INSERT INTO allowed_web_domains (profile_id, domain, include_subdomains)
                  VALUES (101, 'kali.org', true), (101, 'deb.debian.org', false)`);
-        await q(`INSERT INTO network_groups (id, owner_id, profile_id, state, vlan_tag, vnet_name, subnet_cidr)
-                 OVERRIDING SYSTEM VALUE VALUES
-                 (12, 's1', 101, 'active', 2005, 'lab2005', '10.200.5.0/24'),
-                 (13, 's2', 102, 'active', 2006, 'lab2006', '10.200.6.0/24'),
-                 (14, 's2', 101, 'deleting', 2007, 'lab2007', '10.200.7.0/24')`);
-        await q("INSERT INTO group_peerings VALUES (12, 13), (12, 14)");
-        await q(`INSERT INTO templates (id, type, name, proxmox_id, connection_type, connection_config)
-                 OVERRIDING SYSTEM VALUE VALUES (1, 'student_vm', 'kali', '9000', 'ssh', '{"port": 22}')`);
-        await q(`INSERT INTO instances (id, owner_id, template_id, proxmox_id, network_group_id, ip_host, quarantined)
-                 OVERRIDING SYSTEM VALUE VALUES
-                 (301, 's1', 1, '10301', 12, 25, false),
-                 (302, 's1', 1, '10302', 12, 26, true),   -- quarantined: no network
-                 (303, 's1', 1, '10303', 12, NULL, false), -- no address: no network
-                 (304, 's2', 1, '10304', 14, 2, false)    -- its group is being deleted
-                 `);
+        await q(`INSERT INTO network_groups (id, owner_id, profile_id, slot) OVERRIDING SYSTEM VALUE
+                 VALUES (12, 's1', 101, 5), (13, 's2', 102, 6)`);
+        await q("INSERT INTO group_peerings VALUES (12, 13)");
+        await q(`INSERT INTO templates (id, type, name, image, connection_type, connection_config)
+                 OVERRIDING SYSTEM VALUE VALUES (1, 'student_vm', 'kali', 'attacker-kali-template', 'ssh', '{"port": 22}')`);
+        await q(`INSERT INTO instances (id, owner_id, template_id, network_group_id, ip_host, vm_password)
+                 OVERRIDING SYSTEM VALUE VALUES (301, 's1', 1, 12, 25, 'pw')`);
         const first = await readSnapshot(db.pool);
         assert.deepEqual({ ...first, generation: 4711 }, fixture);
         const second = await readSnapshot(db.pool);
@@ -99,4 +91,16 @@ test("the database rows behind the contract read back as the contract", { skip: 
     } finally {
         await db.drop();
     }
+});
+
+test("session ports follow what the connection route dials", () => {
+    assert.deepEqual(sessionPortsForTemplate("guacamole", {}), [3389]);
+    assert.deepEqual(sessionPortsForTemplate("ssh", {}), [22]);
+    assert.deepEqual(sessionPortsForTemplate("ssh", { port: 2222 }), [2222]);
+    assert.deepEqual(sessionPortsForTemplate("web", {}), [80]);
+    assert.deepEqual(sessionPortsForTemplate("web", { port: 8443 }), [8443]);
+    // No connection type: refused, not defaulted to RDP, so a VM never gets a
+    // session port it does not use.
+    assert.throws(() => sessionPortsForTemplate(null, null), /Unsupported connection type/);
+    assert.throws(() => sessionPortsForTemplate("ssh", { port: 70000 }), /1-65535/);
 });

@@ -33,7 +33,6 @@ import ChevronRightIcon from "@mui/icons-material/ChevronRight";
 import AdminPanelSettingsOutlinedIcon from "@mui/icons-material/AdminPanelSettingsOutlined";
 import ViewModuleOutlinedIcon from "@mui/icons-material/ViewModuleOutlined";
 import DesktopWindowsOutlinedIcon from "@mui/icons-material/DesktopWindowsOutlined";
-import MonitorHeartOutlinedIcon from "@mui/icons-material/MonitorHeartOutlined";
 import TuneOutlinedIcon from "@mui/icons-material/TuneOutlined";
 import SettingsOutlinedIcon from "@mui/icons-material/SettingsOutlined";
 import AccountTreeOutlinedIcon from "@mui/icons-material/AccountTreeOutlined";
@@ -140,11 +139,6 @@ const NAV: NavSection[] = [
                 label: "Guacamole",
                 icon: <DesktopWindowsOutlinedIcon fontSize="small" />,
                 path: "/admin/guacamole",
-            },
-            {
-                label: "Proxmox Dashboard",
-                icon: <MonitorHeartOutlinedIcon fontSize="small" />,
-                path: "/admin/proxmox-dashboard",
             },
             {
                 label: "Settings",

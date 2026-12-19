@@ -9,7 +9,7 @@
 //  the flat form values and the API's connection_config
 //  (same scheme as TemplateDetails — the "creatorId"/
 //  "userId" credential modes are resolved by the backend at
-//  session time). Validate calls the Proxmox-side probe.
+//  session time). Validate calls the Incus-side probe.
 //
 //  Used by:
 //    - router.tsx — route /admin/templates (templatesLoader)
@@ -55,10 +55,11 @@ const templateTypeOptions = ["student_vm", "lab_vm"];
 const emptyFormValues: TemplateFormValues = {
     name: "",
     type: "",
-    proxmox_id: "",
+    image: "",
+    cpu: "2",
+    memory_mib: "4096",
     description: "",
     visible_to_students: false,
-    nic_model: "virtio",
     connection_type: "guacamole",
     guac_username_mode: "creatorId",
     guac_username_custom: "",
@@ -105,7 +106,7 @@ export default function Templates() {
             Boolean(
                 createValues.name.trim() &&
                 createValues.type.trim() &&
-                createValues.proxmox_id.trim(),
+                createValues.image.trim(),
             ),
         [createValues],
     );
@@ -115,7 +116,7 @@ export default function Templates() {
             Boolean(
                 editValues.name.trim() &&
                 editValues.type.trim() &&
-                editValues.proxmox_id.trim(),
+                editValues.image.trim(),
             ),
         [editValues],
     );
@@ -172,6 +173,13 @@ export default function Templates() {
         return cfg;
     };
 
+    // Blank size fields are left out, so the backend keeps its default
+    // (create) or the stored value (edit).
+    const buildSize = (values: TemplateFormValues) => ({
+        cpu: values.cpu ? Number(values.cpu) : undefined,
+        memory_mib: values.memory_mib ? Number(values.memory_mib) : undefined,
+    });
+
     const handleCreate = async () => {
         if (!isCreateValid) {
             return;
@@ -181,9 +189,9 @@ export default function Templates() {
             const payload = {
                 name: createValues.name.trim(),
                 type: createValues.type.trim(),
-                proxmox_id: createValues.proxmox_id.trim(),
+                image: createValues.image.trim(),
+                ...buildSize(createValues),
                 description: createValues.description.trim(),
-                nic_model: createValues.nic_model,
                 connection_type: createValues.connection_type,
                 connection_config: buildConnectionConfig(createValues),
             };
@@ -215,10 +223,10 @@ export default function Templates() {
             const payload = {
                 name: editValues.name.trim(),
                 type: editValues.type.trim(),
-                proxmox_id: editValues.proxmox_id.trim(),
+                image: editValues.image.trim(),
+                ...buildSize(editValues),
                 description: editValues.description.trim(),
                 visible_to_students: editValues.visible_to_students,
-                nic_model: editValues.nic_model,
                 connection_type: editValues.connection_type,
                 connection_config: buildConnectionConfig(editValues),
             };
@@ -306,10 +314,11 @@ export default function Templates() {
         setEditValues({
             name: template.name ?? "",
             type: template.type ?? "",
-            proxmox_id: template.proxmox_id ? String(template.proxmox_id) : "",
+            image: template.image ?? "",
+            cpu: template.cpu ? String(template.cpu) : "",
+            memory_mib: template.memory_mib ? String(template.memory_mib) : "",
             description: template.description ?? "",
             visible_to_students: Boolean(template.visible_to_students),
-            nic_model: template.nic_model ?? "virtio",
             connection_type: connType,
             guac_username_mode: connType === "guacamole" ? detectMode(cfg.username) : "creatorId",
             guac_username_custom: connType === "guacamole" && detectMode(cfg.username) === "custom" ? (cfg.username ?? "") : "",
@@ -360,7 +369,7 @@ export default function Templates() {
                         <TableRow>
                             <TableCell>Name</TableCell>
                             <TableCell>Type</TableCell>
-                            <TableCell>Proxmox ID</TableCell>
+                            <TableCell>Image alias</TableCell>
                             <TableCell>Visibility</TableCell>
                             <TableCell>Connection</TableCell>
                             <TableCell>Description</TableCell>
@@ -411,7 +420,7 @@ export default function Templates() {
                                         </TableCell>
                                         <TableCell>{template.type ?? "-"}</TableCell>
                                         <TableCell>
-                                            {template.proxmox_id ?? "-"}
+                                            {template.image ?? "-"}
                                         </TableCell>
                                         <TableCell>
                                             <Chip

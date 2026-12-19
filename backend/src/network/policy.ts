@@ -3,16 +3,14 @@
 //
 //  Administration of the two policy inputs that are not
 //  derived from anything: which web domains a profile may
-//  reach, and which groups may talk to each other.
+//  reach, and which groups may talk to each other; plus the
+//  admin listing of groups.
 //
 //  Both are edited here and nowhere else, so validation
-//  lives in one place. The database is authoritative;
-//  nothing in this file touches infrastructure. A change
-//  becomes real when the next reconciliation renders it,
-//  which is the same path provisioning and teardown use.
+//  lives in one place. Every change requests a labnet sync.
 //
 //  Used by:
-//    - network.route.ts — the policy admin endpoints
+//    - network.route.ts — the network admin endpoints
 //    - test/network-policy.test.ts
 // -----------------------------------------------------------
 
@@ -57,7 +55,10 @@ export const domainSchema = z
     .refine((value) => !value.startsWith(".") && !value.endsWith("."), "No leading or trailing dot")
     .refine((value) => !value.includes("*"), "Wildcards are expressed by include_subdomains")
     .refine(
-        (value) => /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/.test(value),
+        // labnet's rule (labnet/policy.go validName), stricter on the last
+        // label: an IP address is not a domain, and one labnet refuses would
+        // make it refuse the whole policy.
+        (value) => /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(value),
         "Not a valid domain name",
     );
 
@@ -284,4 +285,46 @@ export async function removeGroupPeering(
     );
     requestSync();
     return (result.rowCount ?? 0) > 0;
+}
+
+
+
+
+
+
+
+
+// -----------------------------------------------------------
+// listGroups
+// -----------------------------------------------------------
+//
+// Every group with its owner, profile, slot and VM count. A
+// group exists while it has instances.
+//
+// Used by:
+//   - network.route.ts — GET /network/groups
+// -----------------------------------------------------------
+
+export type NetworkGroupSummary = {
+    id: number;
+    owner_id: string;
+    profile_id: number;
+    profile_name: string;
+    slot: number;
+    instance_count: number;
+    created_at: Date;
+};
+
+export async function listGroups(): Promise<NetworkGroupSummary[]> {
+    const res = await pool.query<NetworkGroupSummary>(
+        `SELECT network_group.id, network_group.owner_id, network_group.profile_id,
+                profile.name AS profile_name, network_group.slot,
+                count(instance.id)::int AS instance_count, network_group.created_at
+           FROM network_groups network_group
+           JOIN lab_profiles profile ON profile.id = network_group.profile_id
+      LEFT JOIN instances instance ON instance.network_group_id = network_group.id
+       GROUP BY network_group.id, profile.name
+       ORDER BY network_group.id`,
+    );
+    return res.rows;
 }

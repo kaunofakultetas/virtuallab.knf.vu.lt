@@ -3,10 +3,10 @@
 //
 //  Mounted at /instances. Access control is per-instance:
 //  owner or admin, checked through Instances.hasAccessTo on
-//  every ID route. The big ones are POST / (create with
-//  network provisioning around it) and POST /:id/session
-//  (start the VM, then build whichever connection the
-//  template calls for).
+//  every ID route. The big ones are POST / (create, see
+//  Instances.createInstance) and POST /:id/session (start
+//  the VM, then build whichever connection the template
+//  calls for). A VM's address is derived, never looked up.
 //
 //  The five state-changing sub-routes are POST, not GET. They
 //  were GET, which made them reachable from a bare <img> tag —
@@ -17,9 +17,8 @@
 //
 //    GET    /instances                    — own instances
 //    GET    /instances/all                — all (admin)
-//    GET    /instances/all/running        — Proxmox view (admin)
 //    ALL    /instances/proxy-auth         — Caddy forward-auth
-//    GET    /instances/:instanceId        — one instance
+//    GET    /instances/:instanceId        — one instance, with its VM password
 //    POST   /instances                    — create
 //    DELETE /instances/:instanceId        — delete
 //    PATCH  /instances/:instanceId/expirable — admin toggle
@@ -28,20 +27,22 @@
 //    POST   /instances/:instanceId/reboot — reboot VM
 //    POST   /instances/:instanceId/session — connection URL
 //    POST   /instances/:instanceId/renew  — extend runtime
-//    GET    /instances/:instanceId/ip     — guest IPv4 list
+//    GET    /instances/:instanceId/ip     — the VM's address, as a list
 // -----------------------------------------------------------
 
 import {
     Instances,
+    InstanceCreateError,
+    InstanceNotFoundError,
     InstanceQuotaExceededError,
 } from "@/controllers/instances.controller";
+import { IncusError } from "@/incus";
 import { LabProfiles } from "@/controllers/lab-profiles.controller";
 import { Templates } from "@/controllers/templates.controller";
 import { Users } from "@/controllers/users.controller";
 import { guacamole } from "@/guacamole";
 import { isAdmin, isAuthenticated } from "@/middleware/auth.middleware";
 import { validateRequest } from "@/middleware/zod-validation.middleware";
-import { proxmox } from "@/proxmox";
 import { CreateInstanceDTO } from "@/types/instances";
 import { GuacamoleConnectionConfig, SshConnectionConfig } from "@/types/templates";
 import {
@@ -51,25 +52,20 @@ import {
 } from "@/types/validators/instances.zod";
 import { logger } from "@/utils/logger";
 import { metadata } from "@/utils/metadata";
-import { getOrCreatePlannedGroup, markNetworkGroupActive } from "@/network/groups";
-import {
-    compensateNetworkAttachment,
-    resolveNetworkAttachment,
-} from "@/network/attachment";
-import { getNetworkPlan } from "@/network/desired-state";
-import { ensureNetworkGroupInfrastructure } from "@/network/provisioning-network";
-import { ensureInstanceFirewall } from "@/network/provisioning-firewall";
-import { releaseNetworkGroupAfterInstance } from "@/network/provisioning-teardown";
-import { getNetworkMode } from "@/network/mode";
 import { randomBytes } from "crypto";
-import { Router } from "express";
+import { Response, Router } from "express";
 
 const router = Router();
 
-// Short-lived cache of resolved VM IPs, keyed by instance id. The web-UI proxy
-// forward-auth fires once per proxied asset, so we avoid hitting Proxmox each time.
-const webProxyIpCache = new Map<number, { ip: string; exp: number }>();
-const WEB_PROXY_IP_TTL_MS = 30_000;
+// The status an instance operation's error maps to: a refusal the caller can
+// act on, a missing instance, Incus failing, or our own bug.
+function errorStatus(err: unknown): number {
+    if (err instanceof InstanceQuotaExceededError) return 429;
+    if (err instanceof InstanceCreateError) return err.status;
+    if (err instanceof InstanceNotFoundError) return 404;
+    if (err instanceof IncusError) return 502;
+    return 500;
+}
 
 
 
@@ -191,35 +187,6 @@ router.get("/all", isAuthenticated, isAdmin, (req, res) => {
 
 
 // -----------------------------------------------------------
-// GET /instances/all/running
-// -----------------------------------------------------------
-//
-// The raw Proxmox view — every running VM, tracked by this
-// app or not. View-only.
-//
-// Used by:
-//   - admin/ProxmoxDashboard.tsx
-// -----------------------------------------------------------
-
-router.get("/all/running", isAuthenticated, isAdmin, async (_req, res) => {
-    try {
-        const vms = await proxmox.getVms();
-        const running = vms.filter((vm) => vm.status === "running");
-        return res.json(running);
-    } catch (err) {
-        logger.error({ err }, "Error getting running Proxmox instances");
-        return res.status(500).json({ message: "Internal server error" });
-    }
-});
-
-
-
-
-
-
-
-
-// -----------------------------------------------------------
 // ALL /instances/proxy-auth
 // -----------------------------------------------------------
 //
@@ -228,9 +195,7 @@ router.get("/all/running", isAuthenticated, isAdmin, async (_req, res) => {
 // proxied request: read the webTargetMachine cookie, verify
 // the caller owns that instance, resolve the VM's web-UI
 // target, and return it as X-Target-* headers. Any non-2xx
-// response makes Caddy deny the request. The resolved IP is
-// cached for 30 s because one page load fires this once per
-// asset.
+// response makes Caddy deny the request.
 //
 // NOTE: must be registered before "/:instanceId" so it
 // isn't swallowed by it.
@@ -261,22 +226,7 @@ router.all("/proxy-auth", isAuthenticated, async (req, res) => {
     const webPort = typeof cfg.port === "number" ? cfg.port : 443;
     const webProto = cfg.protocol === "http" ? "http" : "https";
 
-    let ip: string | null = null;
-    const cached = webProxyIpCache.get(machineId);
-    if (cached && cached.exp > Date.now()) {
-        ip = cached.ip;
-    } else {
-        ip = await Instances.getInsideNetIPv4(instance.proxmox_id);
-        if (ip) {
-            webProxyIpCache.set(machineId, {
-                ip,
-                exp: Date.now() + WEB_PROXY_IP_TTL_MS,
-            });
-        }
-    }
-    if (!ip) return res.status(503).end();
-
-    res.setHeader("X-Target-Host", `${ip}:${webPort}`);
+    res.setHeader("X-Target-Host", `${instance.ipv4}:${webPort}`);
     res.setHeader("X-Target-Proto", webProto);
     return res.status(200).end();
 });
@@ -291,6 +241,10 @@ router.all("/proxy-auth", isAuthenticated, async (req, res) => {
 // -----------------------------------------------------------
 // GET /instances/:instanceId
 // -----------------------------------------------------------
+//
+// The one place the VM's password is served: only here, and
+// only to its owner or an admin (hasAccessTo). Lists never
+// carry it.
 //
 // Used by:
 //   - Instances.tsx — the instance detail refresh
@@ -314,14 +268,15 @@ router.get(
                     return res.status(403).json({ message: "Forbidden" });
                 }
 
-                Instances.getById(parseInt(req.params.instanceId as string))
-                    .then((instance) => {
+                const id = parseInt(req.params.instanceId as string);
+                Promise.all([Instances.getById(id), Instances.getPassword(id)])
+                    .then(([instance, vm_password]) => {
                         if (!instance) {
                             res.status(404).json({
                                 message: "Instance not found",
                             });
                         } else {
-                            res.json(instance);
+                            res.json({ ...instance, vm_password });
                         }
                     })
                     .catch((err) => {
@@ -363,14 +318,9 @@ router.get(
 // POST /instances
 // -----------------------------------------------------------
 //
-// Create, with the network provisioning wrapped around the
-// clone. Order matters and each phase says why inline:
-// validate template/profile/limit, resolve the network
-// attachment, build shared infrastructure ALONGSIDE the
-// clone (and finished before the VM is attached or
-// started), then per-VM firewall AFTER — with the VM
-// destroyed if that last step fails, and the whole
-// attachment compensated on any error.
+// Create: validate the template, profile and limit here,
+// then Instances.createInstance does the rest (reservation,
+// VM, labnet policy, start) and undoes it on failure.
 //
 // Used by:
 //   - Index.tsx — the create-instance flow
@@ -418,11 +368,11 @@ router.post(
 
             // Fast fail on the per-student VM limit (admins are exempt).
             // NOT the enforcement point: this reads a count that the ~30 s
-            // clone can invalidate, which is how 20 parallel POSTs used to
+            // build can invalidate, which is how 20 parallel POSTs used to
             // yield 20 VMs against a limit of 1. createInstance re-checks it
             // inside the reservation transaction, under a per-owner lock, and
             // throws InstanceQuotaExceededError -- caught below. This exists
-            // only to reject the common case before any Proxmox work.
+            // only to reject the common case before any Incus work.
             if (req.user.role !== "admin") {
                 const [limit, existing] = await Promise.all([
                     metadata.get<number>("settings.limits.vmPerStudent"),
@@ -436,157 +386,20 @@ router.post(
                 }
             }
 
-            const mode = await getNetworkMode();
-            const group = await getOrCreatePlannedGroup(
+            const instanceId = await Instances.createInstance(
                 req.user.vu_id,
+                template,
                 profile.id,
+                // Admins are exempt, exactly as in the pre-check above.
+                req.user.role !== "admin",
             );
-            const attachment = await resolveNetworkAttachment(mode, group);
-            let provisionedRevision = "";
-            const vuId = req.user.vu_id;
-            // Every piece of shared infrastructure the VM depends on -- the VNet,
-            // the Access trunk, and the two appliances' VLAN interfaces -- has to
-            // exist before the VM is attached to the VNet. createInstance runs
-            // this alongside the ~30 s clone, which needs none of it, and waits
-            // for it before net0 names the VNet: a student never gets a VM with
-            // no address and no path, and a failure here destroys the clone
-            // like a failed start does.
-            const prepareNetwork = attachment.isolated
-                ? async () => {
-                    const provisioned = await ensureNetworkGroupInfrastructure(
-                        attachment.group,
-                        vuId,
-                    );
-                    // The infrastructure revision the VNet, trunk and Access
-                    // steps agreed on; recorded on the group so `active` names a
-                    // revision an operator can check rather than a bare state.
-                    provisionedRevision = provisioned.steps
-                        .find(({ name }) => name === "access-policy")?.applied_revision
-                        ?? provisioned.steps[0].applied_revision
-                        ?? "";
-                    logger.info(
-                        {
-                            networkGroupId: attachment.group.id,
-                            vlanTag: attachment.group.vlan_tag,
-                            steps: provisioned.steps,
-                        },
-                        "Reconciled network infrastructure for an isolated group",
-                    );
-                }
-                : undefined;
-            try {
-                if (mode === "dry-run") {
-                    const plan = await getNetworkPlan();
-                    const projection = plan.desired_state.groups.find(
-                        ({ group_id }) => group_id === group.id,
-                    );
-                    if (!projection) {
-                        throw new Error(`Network group ${group.id} is missing from the desired-state plan`);
-                    }
-                    logger.info(
-                        {
-                            networkMode: mode,
-                            planRevision: plan.revision,
-                            projection,
-                        },
-                        "Provisioning non-isolated VM on legacy bridge with projected network plan",
-                    );
-                }
-                const instanceId = await Instances.createInstance(
-                    req.user.vu_id,
-                    template,
-                    attachment.group.id,
-                    attachment.bridge,
-                    // Admins are exempt, exactly as in the pre-check above.
-                    req.user.role !== "admin",
-                    prepareNetwork,
-                );
-                if (attachment.isolated) {
-                    // Same-segment policy can only be applied once the VM
-                    // exists, so this is the one step that runs after creation.
-                    // A failure here destroys the VM rather than handing over an
-                    // unfiltered one: traffic between VMs on a VLAN is switched
-                    // at layer 2 and never reaches the Gateway, so without this
-                    // there is nothing between one student's VM and the next.
-                    const instance = await Instances.getById(instanceId);
-                    if (!instance) {
-                        throw new Error(`Instance ${instanceId} vanished before firewall policy`);
-                    }
-                    try {
-                        const firewall = await ensureInstanceFirewall({
-                            vmid: String(instance.proxmox_id),
-                            group: attachment.group,
-                            connectionType: template.connection_type,
-                            connectionConfig: template.connection_config,
-                            allowSameGroup: profile.allow_same_group,
-                        });
-                        logger.info(
-                            { instanceId, vmid: instance.proxmox_id, firewall },
-                            "Applied same-segment firewall policy to a student VM",
-                        );
-                        // Only now: every executor converged and the VM is
-                        // filtered. Promoting earlier would publish a group as
-                        // active while its VMs were still mutually reachable.
-                        const promoted = await markNetworkGroupActive(
-                            attachment.group.id,
-                            provisionedRevision,
-                        );
-                        if (!promoted) {
-                            // A concurrent teardown moved it out of `creating`.
-                            // Not an error for this request -- the VM exists and
-                            // is filtered -- but it must be visible.
-                            logger.warn(
-                                { networkGroupId: attachment.group.id },
-                                "Network group left `creating` before it could be promoted",
-                            );
-                        }
-                    } catch (error) {
-                        await Instances.deleteInstance(instanceId).catch(
-                            async (cleanupError) => {
-                                // Reported, never rethrown: the firewall failure
-                                // is the cause an operator needs, and losing it
-                                // behind a cleanup error would hide why the VM
-                                // existed.
-                                logger.error(
-                                    { err: cleanupError, instanceId },
-                                    "Failed to remove a VM whose firewall could not be applied",
-                                );
-                                // Both the firewall write and the teardown
-                                // failed -- the likeliest correlated failure,
-                                // since they hit the same API. The VM may be
-                                // running unfiltered on a shared VLAN, so mark
-                                // it: without this the row looks healthy and the
-                                // student can start and connect to it.
-                                await Instances.markQuarantined(instanceId).catch(
-                                    (markError) =>
-                                        logger.error(
-                                            { err: markError, instanceId },
-                                            "Failed to quarantine an unfiltered VM",
-                                        ),
-                                );
-                            },
-                        );
-                        throw error;
-                    }
-                }
-                return res.json({ id: instanceId });
-            } catch (error) {
-                // The reservation transaction refused: the caller raced past
-                // the pre-check above. No VM was created and no row survives,
-                // so there is nothing to compensate -- just answer 429.
-                if (error instanceof InstanceQuotaExceededError) {
-                    await compensateNetworkAttachment(attachment, error.message);
-                    return res.status(429).json({ error: error.message });
-                }
-                await compensateNetworkAttachment(
-                    attachment,
-                    error instanceof Error ? error.message : "Provisioning failed",
-                );
-                throw error;
-            }
+            return res.json({ id: instanceId });
         } catch (err) {
-            logger.error(err, "Error creating instance:");
-            return res.status(500).json({ error: "Failed to create instance" });
+            const status = errorStatus(err);
+            if (status >= 500) logger.error(err, "Error creating instance:");
+            return res.status(status).json({
+                error: status === 500 ? "Failed to create instance" : (err as Error).message,
+            });
         }
     },
 );
@@ -625,22 +438,13 @@ router.delete(
         if (!hasAccess) return res.status(403).json({ error: "Unauthorized" });
 
         try {
-            // Read before deleting: `network_group_id` lives on the row that is
-            // about to disappear.
-            const instance = await Instances.getById(instanceId);
             await Instances.deleteInstance(instanceId);
-            // Inline rather than backgrounded. It only does real work when this
-            // was the group's last VM, and a released VLAN that nobody observed
-            // being released is how allocations leak. The guard returns
-            // immediately when other VMs remain.
-            await releaseNetworkGroupAfterInstance(
-                instance?.network_group_id,
-                req.user.vu_id,
-            );
             return res.json({ message: "Instance deleted" });
         } catch (err) {
+            const status = errorStatus(err);
+            if (status === 404) return res.status(404).json({ error: "Instance not found" });
             logger.error({ err, instanceId }, "Error deleting instance");
-            return res.status(500).json({ error: "Failed to delete instance" });
+            return res.status(status).json({ error: "Failed to delete instance" });
         }
     },
 );
@@ -715,12 +519,23 @@ router.patch(
 // -----------------------------------------------------------
 //
 // The three power buttons — same shape each time: access
-// check, delegate to the controller, answer { ok: true }
-// without waiting for the Proxmox task to finish.
+// check, then Instances.power, which waits for Incus.
 //
 // Used by:
 //   - Instances.tsx, admin/AdminInstances.tsx
 // -----------------------------------------------------------
+
+async function power(res: Response, id: number, action: "start" | "stop" | "reboot") {
+    try {
+        await Instances.power(id, action);
+        return res.status(200).json({ ok: true });
+    } catch (err) {
+        const status = errorStatus(err);
+        if (status !== 404) logger.error({ err, instanceId: id, action }, "Power action failed");
+        return res.status(status).json({ error: status === 404 ? "Instance not found" : `Could not ${action} the VM` });
+    }
+}
+
 
 router.post(
     "/:instanceId/start",
@@ -740,17 +555,7 @@ router.post(
             return res.status(400).json({ error: "Unauthorized" });
         }
 
-        // A quarantined VM may be running unfiltered on a shared VLAN; do not
-        // hand it back to its owner until an operator has dealt with it.
-        const instance = await Instances.getById(targetInstance);
-        if (instance?.quarantined) {
-            return res.status(409).json({
-                error: "This instance is quarantined and cannot be started. Contact an administrator.",
-            });
-        }
-
-        const taskId = await Instances.startInstance(targetInstance);
-        return res.status(200).json({ ok: true });
+        return power(res, targetInstance, "start");
     },
 );
 
@@ -773,8 +578,7 @@ router.post(
             return res.status(400).json({ error: "Unauthorized" });
         }
 
-        const taskId = await Instances.stopInstance(targetInstance);
-        return res.status(200).json({ ok: true });
+        return power(res, targetInstance, "stop");
     },
 );
 
@@ -797,8 +601,7 @@ router.post(
             return res.status(400).json({ error: "Unauthorized" });
         }
 
-        const taskId = await Instances.rebootInstance(targetInstance);
-        return res.status(200).json({ ok: true });
+        return power(res, targetInstance, "reboot");
     },
 );
 
@@ -821,10 +624,12 @@ router.post(
 //   guacamole — RDP connection (name = instance id),
 //               IP-refreshed if the VM moved
 // For both Guacamole paths the student's Guacamole account
-// is created on demand (password = their vu_id) and granted
-// READ on the connection; the answer is a deep-link URL.
-// The "creatorId"/"userId" placeholders in a template's
-// connection credentials resolve to real IDs here.
+// is created on demand and granted READ on the connection;
+// the answer is a deep-link URL. In a template's connection
+// credentials, the "creatorId"/"userId" placeholders mean
+// the VM's own account: username "user" stays as written,
+// a password placeholder (or none, for RDP) becomes the
+// VM's generated password.
 //
 // Used by:
 //   - Instances.tsx / utils/instances.ts — the connect flow
@@ -852,17 +657,6 @@ router.post(
             return res.status(400).json({ error: "Instance not found" });
         }
 
-        // Same reasoning as /start: a quarantined VM is one whose firewall
-        // policy could not be applied and which could not then be removed, so
-        // handing out a session to it is handing out an unfiltered machine.
-        // Note this route starts the VM further down, so the check must precede
-        // that, not merely the connection build.
-        if (instance.quarantined) {
-            return res.status(409).json({
-                error: "This instance is quarantined and cannot be connected to. Contact an administrator.",
-            });
-        }
-
         const template = instance.template_id
             ? await Templates.getById(instance.template_id)
             : null;
@@ -871,9 +665,15 @@ router.post(
         const connectionConfig = template?.connection_config ?? {};
 
         const instanceOwnerId = instance.owner_id;
+        const vmPassword = (await Instances.getPassword(instance.id)) ?? undefined;
 
-        // If instance is not running - start it and wait for ip.
-        await proxmox.startVM(instance.proxmox_id);
+        // Idempotent: a running VM stays as it is.
+        try {
+            await Instances.power(instance.id, "start");
+        } catch (err) {
+            logger.error({ err, instanceId: instance.id }, "Could not start the VM for a session");
+            return res.status(errorStatus(err)).json({ error: "Could not start the VM" });
+        }
 
         // web: the :8888 proxy resolves the IP itself via forward-auth, so we can
         // return immediately. The frontend sets the webTargetMachine cookie and
@@ -882,26 +682,15 @@ router.post(
             return res.status(200).json({ type: "web" });
         }
 
-        // Get instance IP (needed for both ssh and guacamole)
-        const instanceIp = await Instances.getInsideNetIPv4(
-            instance.proxmox_id,
-        );
-
-        if (instanceIp == null) {
-            return res.status(503).json({
-                error: "VM is still starting up — please try again in a moment.",
-            });
-        }
+        const instanceIp = instance.ipv4;
 
         if (connectionType === "ssh") {
             const rawConfig = connectionConfig as SshConnectionConfig;
-            const resolveCredential = (value: string | undefined) => {
-                if (value === "creatorId") return instanceOwnerId ?? userId;
-                if (value === "userId") return userId;
-                return value ?? "user";
-            };
-            const username = resolveCredential(rawConfig.username);
-            const password = resolveCredential(rawConfig.password);
+            const isPlaceholder = (v: string | undefined) => v === "creatorId" || v === "userId";
+            const username = isPlaceholder(rawConfig.username) ? "user" : (rawConfig.username ?? "user");
+            const password = isPlaceholder(rawConfig.password) || rawConfig.password === undefined
+                ? vmPassword
+                : rawConfig.password;
             const port = rawConfig.port ?? 22;
 
             // Ensure Guacamole user exists, with a secret we hold
@@ -941,15 +730,13 @@ router.post(
         // Default: guacamole (RDP) — create user only when needed
         const guacSecret = await ensureGuacamoleAccount(userId);
 
-        const resolveGuacCredential = (value: string | undefined) => {
-            if (value === "creatorId") return instanceOwnerId ?? userId;
-            if (value === "userId") return userId;
-            return value;
-        };
+        const isGuacPlaceholder = (v: string | undefined) => v === "creatorId" || v === "userId";
         const guacConfig = connectionConfig as GuacamoleConnectionConfig;
         const guacCredentials = {
-            username: resolveGuacCredential(guacConfig.username),
-            password: resolveGuacCredential(guacConfig.password),
+            username: isGuacPlaceholder(guacConfig.username) ? "user" : guacConfig.username,
+            password: isGuacPlaceholder(guacConfig.password) || guacConfig.password === undefined
+                ? vmPassword
+                : guacConfig.password,
         };
 
         // Default: guacamole (RDP)
@@ -1099,9 +886,10 @@ router.post(
 // GET /instances/:instanceId/ip
 // -----------------------------------------------------------
 //
-// The guest's IPv4 list straight from the agent, with the
-// two boot-time failure modes translated: VM not running →
-// 409, agent not up yet → 503 (try again).
+// The VM's address, as a one-element list (the shape the
+// frontend has always read). It is derived from the group's
+// slot and the instance's host number, so it is known
+// before the VM boots.
 //
 // Used by:
 //   - Instances.tsx — the IP display
@@ -1130,27 +918,7 @@ router.get(
             return res.status(400).json({ error: "Instance not found" });
         }
 
-        try {
-            return res
-                .status(200)
-                .json(await Instances.getIPv4(instance.proxmox_id));
-        } catch (err: any) {
-            const detailMsg: string =
-                err?.details?.message ?? err?.message ?? "";
-
-            if (err?.name === "ProxmoxApiError") {
-                if (/vm \d+ is not running/i.test(detailMsg)) {
-                    return res.status(409).json({ error: "VM is not running" });
-                }
-                if (/guest agent is not running/i.test(detailMsg)) {
-                    return res.status(503).json({
-                        error: "QEMU guest not running. Try again later.",
-                    });
-                }
-            }
-
-            throw err;
-        }
+        return res.status(200).json([instance.ipv4]);
     },
 );
 

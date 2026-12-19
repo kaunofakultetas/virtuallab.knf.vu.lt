@@ -68,21 +68,19 @@ const statusColor: Record<string, "success" | "warning" | "error" | "default"> =
         stopped: "error",
         suspended: "warning",
         unknown: "default",
-        // Lifecycle states that live outside the Proxmox `status` column --
+        // Lifecycle state that lives outside the Incus `status` column --
         // see displayStatus() in utils/instances.
         provisioning: "warning",
-        quarantined: "error",
     };
 
-// Keyed by DisplayStatus, not ProxmoxStatus: `provisioning` and `quarantined`
-// are lifecycle facts the API carries in their own columns.
+// Keyed by DisplayStatus, not VmStatus: `provisioning` is a lifecycle fact
+// the API carries in its own column.
 const statusBorder: Record<DisplayStatus, string> = {
     running: "#2e7d32",
     stopped: "#9e9e9e",
     suspended: "#ed6c02",
     unknown: "#bdbdbd",
     provisioning: "#0288d1",
-    quarantined: "#d32f2f",
 };
 
 function formatRunUntil(runUntil: string | null): {

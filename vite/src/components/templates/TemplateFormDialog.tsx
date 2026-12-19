@@ -2,7 +2,7 @@
 //  [*] Components — the template create/edit dialog
 //
 //  The shared form both template admin pages drive:
-//  identity fields on top, then connection settings that
+//  identity, image and size on top, then connection settings that
 //  swap with the connection type. Credential fields use the
 //  three-way mode selects — "creatorId" and "userId" are
 //  placeholders the BACKEND resolves to real IDs when a
@@ -30,17 +30,18 @@ import Switch from "@mui/material/Switch";
 import MenuItem from "@mui/material/MenuItem";
 import Divider from "@mui/material/Divider";
 import Typography from "@mui/material/Typography";
-import type { ConnectionType, NicModel } from "@/types/templates";
+import type { ConnectionType } from "@/types/templates";
 
 export type SshCredentialMode = "creatorId" | "userId" | "custom";
 
 export interface TemplateFormValues {
     name: string;
     type: string;
-    proxmox_id: string;
+    image: string;
+    cpu: string;
+    memory_mib: string;
     description: string;
     visible_to_students: boolean;
-    nic_model: NicModel;
     connection_type: ConnectionType;
     // Guacamole (RDP) config
     guac_username_mode: SshCredentialMode;
@@ -156,15 +157,37 @@ export function TemplateFormDialog({
                         ))}
                     </TextField>
                     <TextField
-                        label="Proxmox ID"
-                        value={values.proxmox_id}
+                        label="Image alias"
+                        value={values.image}
                         onChange={(event) =>
-                            onChange({ proxmox_id: event.target.value })
+                            onChange({ image: event.target.value })
                         }
                         required
                         fullWidth
                         size="small"
                     />
+                    <Stack direction="row" spacing={2}>
+                        <TextField
+                            label="CPU"
+                            value={values.cpu}
+                            onChange={(e) => onChange({ cpu: e.target.value })}
+                            placeholder="2"
+                            fullWidth
+                            size="small"
+                            type="number"
+                            slotProps={{ htmlInput: { min: 1, max: 64 } }}
+                        />
+                        <TextField
+                            label="Memory (MiB)"
+                            value={values.memory_mib}
+                            onChange={(e) => onChange({ memory_mib: e.target.value })}
+                            placeholder="4096"
+                            fullWidth
+                            size="small"
+                            type="number"
+                            slotProps={{ htmlInput: { min: 256, max: 262144 } }}
+                        />
+                    </Stack>
                     <TextField
                         label="Description"
                         value={values.description}
@@ -176,19 +199,6 @@ export function TemplateFormDialog({
                         multiline
                         minRows={2}
                     />
-                    <TextField
-                        label="Network adapter"
-                        value={values.nic_model}
-                        onChange={(event) =>
-                            onChange({ nic_model: event.target.value as NicModel })
-                        }
-                        select
-                        fullWidth
-                        size="small"
-                    >
-                        <MenuItem value="virtio">VirtIO (default)</MenuItem>
-                        <MenuItem value="e1000">Intel E1000</MenuItem>
-                    </TextField>
 
                     <Divider />
                     <Typography variant="subtitle2" color="text.secondary">

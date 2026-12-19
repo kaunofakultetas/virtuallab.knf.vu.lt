@@ -30,6 +30,7 @@ import { X509Certificate } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { Agent, fetch } from "undici";
+import { incusApiErrorsTotal } from "@/utils/metrics";
 
 export class IncusError extends Error {
     constructor(readonly status: number, message: string) {
@@ -126,6 +127,20 @@ export class IncusClient {
     }
 
     private async raw(method: string, p: string, body?: unknown, timeoutMs = 60_000): Promise<Envelope> {
+        try {
+            return await this.rawOnce(method, p, body, timeoutMs);
+        } catch (err) {
+            // Instance names and operation ids are folded, so the label set stays small.
+            // "Already running/stopped" is how setState's no-ops arrive: not a failure.
+            if (!(err instanceof IncusError && /already (running|stopped)/i.test(err.message))) {
+                const op = `${method} ${p.split("?")[0].replace(/lab-[a-z0-9]+/g, ":name").replace(/operations\/[^/]+/, "operations/:id")}`;
+                incusApiErrorsTotal.inc({ op });
+            }
+            throw err;
+        }
+    }
+
+    private async rawOnce(method: string, p: string, body: unknown, timeoutMs: number): Promise<Envelope> {
         const url = new URL(p, this.cfg.url);
         url.searchParams.set("project", this.project);
         const res = await fetch(url, {
@@ -199,6 +214,10 @@ export class IncusClient {
             config: vm.config,
             devices: {
                 root: { type: "disk", path: "/", pool: "default" },
+                // The NoCloud seed (an ISO labelled cidata) carrying the
+                // cloud-init.* config. Without it a VM's cloud-init finds no
+                // datasource and ignores the user-data (found on Kali).
+                "cloud-init": { type: "disk", source: "cloud-init:config" },
                 // mtu must be explicit: Incus 6.0.4 otherwise fails to start the tap.
                 eth0: { type: "nic", nictype: "p2p", host_name: vm.tap, hwaddr: vm.mac, mtu: "1500" },
             },
@@ -247,15 +266,18 @@ export function incus(): IncusClient {
     return shared;
 }
 
-// Instance config for a VM: the template's size, the image's firmware, and
-// a cloud-init user "user" with the VM's own password. Images saved from
-// Proxmox carry properties.firmware=legacy-bios: they boot SeaBIOS (CSM),
-// which Incus only allows with Secure Boot off. No network-config: cloud-init
-// falls back to DHCP on the only NIC, and labnet answers it.
+// Instance config for a VM: the template's size, the image's firmware, a
+// cloud-init user "user" with the VM's own password, and DHCP on the NIC
+// with this MAC (labnet answers it). Images saved from Proxmox carry
+// properties.firmware=legacy-bios: they boot SeaBIOS (CSM), which Incus only
+// allows with Secure Boot off. The network-config is explicit because, once
+// cloud-init has a datasource, an image may otherwise bring back a static
+// address cached from its Proxmox life (Kali came up as 10.10.10.50).
 export function vmConfig(
     template: { cpu: number; memory_mib: number },
     image: Pick<IncusImage, "properties">,
     password: string,
+    mac: string,
 ): Record<string, string> {
     const config: Record<string, string> = {
         "limits.cpu": String(template.cpu),
@@ -266,6 +288,10 @@ export function vmConfig(
             password,
             chpasswd: { expire: false },
             ssh_pwauth: true,
+        }),
+        "cloud-init.network-config": JSON.stringify({
+            version: 2,
+            ethernets: { lab: { match: { macaddress: mac }, dhcp4: true } },
         }),
     };
     if (image.properties?.firmware === "legacy-bios") {

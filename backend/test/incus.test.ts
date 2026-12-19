@@ -86,7 +86,8 @@ test("createVm: one p2p NIC, built here; async operation waited for", async () =
         const create = f.seen[0];
         assert.equal(create.url.pathname, "/1.0/instances");
         assert.deepEqual(create.body.devices.eth0, { type: "nic", nictype: "p2p", host_name: "lnt-8d", hwaddr: "02:00:0a:c8:05:19", mtu: "1500" });
-        assert.deepEqual(Object.keys(create.body.devices).sort(), ["eth0", "root"]);
+        assert.deepEqual(Object.keys(create.body.devices).sort(), ["cloud-init", "eth0", "root"]);
+        assert.deepEqual(create.body.devices["cloud-init"], { type: "disk", source: "cloud-init:config" });
         assert.deepEqual(create.body.profiles, []);
         assert.equal(create.body.type, "virtual-machine");
         assert.deepEqual(create.body.source, { type: "image", alias: "tpl-kali" });
@@ -200,7 +201,7 @@ test("start and stop are idempotent; other refusals are not", async () => {
 });
 
 test("vmConfig: size from the template, firmware from the image, a cloud-init password", () => {
-    const legacy = vmConfig({ cpu: 4, memory_mib: 8192 }, { properties: { firmware: "legacy-bios" } }, 'p"w\\n#x');
+    const legacy = vmConfig({ cpu: 4, memory_mib: 8192 }, { properties: { firmware: "legacy-bios" } }, 'p"w\\n#x', "02:00:0a:c8:05:19");
     assert.equal(legacy["limits.cpu"], "4");
     assert.equal(legacy["limits.memory"], "8192MiB");
     assert.equal(legacy["security.csm"], "true");
@@ -209,7 +210,12 @@ test("vmConfig: size from the template, firmware from the image, a cloud-init pa
     assert.equal(header, "#cloud-config");
     assert.deepEqual(JSON.parse(body), { user: "user", password: 'p"w\\n#x', chpasswd: { expire: false }, ssh_pwauth: true });
 
-    const uefi = vmConfig({ cpu: 2, memory_mib: 4096 }, { properties: {} }, "x");
+    assert.deepEqual(JSON.parse(legacy["cloud-init.network-config"]), {
+        version: 2,
+        ethernets: { lab: { match: { macaddress: "02:00:0a:c8:05:19" }, dhcp4: true } },
+    });
+
+    const uefi = vmConfig({ cpu: 2, memory_mib: 4096 }, { properties: {} }, "x", "02:00:0a:c8:00:02");
     assert.equal(uefi["security.csm"], undefined);
     assert.equal(uefi["security.secureboot"], undefined);
 });

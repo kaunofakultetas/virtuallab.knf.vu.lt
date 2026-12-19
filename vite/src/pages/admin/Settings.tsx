@@ -1,11 +1,8 @@
 // -----------------------------------------------------------
 //  [*] Admin — lab-wide settings
 //
-//  Two halves: the network readiness panel (the same
-//  report that gates flipping the network mode to active,
-//  with failing checks shown as alerts) and the metadata
-//  settings table. SETTINGS_META maps the backend's dotted
-//  keys to labels, descriptions and input types — a key the
+//  The metadata settings table. SETTINGS_META maps the
+//  backend's dotted keys to labels, descriptions and input types — a key the
 //  backend adds but this map does not know still renders,
 //  just under its raw name. Reset writes the default back
 //  rather than deleting the row.
@@ -39,7 +36,6 @@ import TextField from "@mui/material/TextField";
 import Chip from "@mui/material/Chip";
 import EditOutlinedIcon from "@mui/icons-material/EditOutlined";
 import RestoreOutlinedIcon from "@mui/icons-material/RestoreOutlined";
-import RefreshOutlinedIcon from "@mui/icons-material/RefreshOutlined";
 import { getErrorMessage } from "@/utils/errors";
 
 interface MetadataEntry {
@@ -55,57 +51,12 @@ interface SettingMeta {
     type: "number" | "string";
 }
 
-interface NetworkReadiness {
-    mode: "legacy" | "dry-run" | "active";
-    ready_for_active: boolean;
-    checks: Array<{
-        key: string;
-        category: "control-plane" | "proxmox" | "transport" | "sdn" | "gateway" | "access";
-        status: "pass" | "fail" | "not_applicable";
-        required: boolean;
-        detail: string;
-    }>;
-    desired_state: {
-        profiles: number;
-        templates: number;
-        groups: Record<"planned" | "creating" | "active" | "deleting" | "error", number>;
-        linked_instances: number;
-        projected_groups: number;
-        plan_revision: string;
-    };
-}
-
 // Presentation only — the value types here drive the edit input and the
 // number parse on save; the backend stays the authority on validity.
 const SETTINGS_META: Record<string, SettingMeta> = {
-    "settings.network.mode": {
-        label: "Network mode",
-        description: "Legacy provisioning, non-mutating dry-run, or readiness-gated active networking",
-        type: "string",
-    },
     "settings.limits.vmPerStudent": {
         label: "VMs per student",
         description: "Maximum number of VMs a student can have at once",
-        type: "number",
-    },
-    "settings.network.insideIpPrefix": {
-        label: "Inside network IP prefix",
-        description: "IP prefix used to identify VMs on the internal network",
-        type: "string",
-    },
-    "settings.instances.ipWaitTimeoutMs": {
-        label: "IP wait timeout (ms)",
-        description: "Max time to wait for a VM to get an IP address",
-        type: "number",
-    },
-    "settings.instances.ipPollIntervalMs": {
-        label: "IP poll interval (ms)",
-        description: "How often to poll for a VM's IP address while waiting",
-        type: "number",
-    },
-    "settings.proxmox.minVmId": {
-        label: "Minimum VM ID",
-        description: "Proxmox VMID at which student VM IDs start",
         type: "number",
     },
     "settings.instances.defaultRuntimeHours": {
@@ -113,19 +64,13 @@ const SETTINGS_META: Record<string, SettingMeta> = {
         description: "Hours until a newly created instance expires",
         type: "number",
     },
-    // Both of these were absent from this map, so the dialog fell through to
-    // its string branch and PATCHed them as text. The backend now type-checks
+    // This was absent from this map, so the dialog fell through to its
+    // string branch and PATCHed it as text. The backend now type-checks
     // each write against the default's shape, which would reject that.
     "settings.limits.maxRuntimeHours": {
         label: "Maximum runtime (hours)",
         description:
             "Ceiling on an instance's total life, measured from creation. Renewals cannot push an instance past it.",
-        type: "number",
-    },
-    "settings.proxmox.storageReserveBytes": {
-        label: "Storage reserve (bytes)",
-        description:
-            "Free space that must remain on the datastore after a clone; creation is refused below it",
         type: "number",
     },
     "settings.guacamole.parentIdentifier": {
@@ -155,9 +100,6 @@ export default function Settings() {
     const [editLoading, setEditLoading] = useState(false);
 
     const [resettingKey, setResettingKey] = useState<string | null>(null);
-    const [readiness, setReadiness] = useState<NetworkReadiness | null>(null);
-    const [readinessLoading, setReadinessLoading] = useState(false);
-    const [readinessError, setReadinessError] = useState<string | null>(null);
 
     const fetchSettings = async () => {
         setFetching(true);
@@ -172,23 +114,8 @@ export default function Settings() {
         }
     };
 
-    const fetchNetworkReadiness = async () => {
-        setReadinessLoading(true);
-        setReadinessError(null);
-        try {
-            const response = await axios.get<NetworkReadiness>("/api/network/readiness");
-            setReadiness(response.data);
-        } catch (err) {
-            setReadinessError(getErrorMessage(err, "Failed to evaluate network readiness."));
-        } finally {
-            setReadinessLoading(false);
-        }
-    };
-
     useEffect(() => {
-        void Promise.resolve().then(() =>
-            Promise.all([fetchSettings(), fetchNetworkReadiness()]),
-        );
+        void Promise.resolve().then(fetchSettings);
     }, []);
 
     const openEditDialog = (entry: MetadataEntry) => {
@@ -275,80 +202,6 @@ export default function Settings() {
             </Box>
 
             {error && <Alert severity="error">{error}</Alert>}
-
-            <Paper sx={{ p: 2 }}>
-                <Stack spacing={2}>
-                    <Stack
-                        direction="row"
-                        spacing={1}
-                        sx={{ alignItems: "center", justifyContent: "space-between" }}
-                    >
-                        <Box>
-                            <Typography variant="subtitle1" sx={{ fontWeight: 700 }}>
-                                Network readiness
-                            </Typography>
-                            <Typography variant="body2" color="text.secondary">
-                                Non-mutating checks required before active networking can be enabled.
-                            </Typography>
-                        </Box>
-                        <Tooltip title="Refresh readiness">
-                            <span>
-                                <IconButton
-                                    onClick={() => void fetchNetworkReadiness()}
-                                    disabled={readinessLoading}
-                                >
-                                    {readinessLoading ? (
-                                        <CircularProgress size={20} />
-                                    ) : (
-                                        <RefreshOutlinedIcon />
-                                    )}
-                                </IconButton>
-                            </span>
-                        </Tooltip>
-                    </Stack>
-
-                    {readinessError && <Alert severity="error">{readinessError}</Alert>}
-
-                    {readiness && (
-                        <>
-                            {readiness.mode !== "active" && (
-                                <Alert severity="warning">
-                                    Application-launched VMs currently use the flat legacy network and are not isolated.
-                                    Dry-run only projects future network resources.
-                                </Alert>
-                            )}
-                            <Stack direction="row" spacing={1} sx={{ flexWrap: "wrap" }}>
-                                <Chip label={`Mode: ${readiness.mode}`} variant="outlined" />
-                                <Chip
-                                    label={readiness.ready_for_active ? "Ready for active" : "Active blocked"}
-                                    color={readiness.ready_for_active ? "success" : "warning"}
-                                />
-                                <Chip label={`${readiness.desired_state.profiles} profiles`} variant="outlined" />
-                                <Chip label={`${readiness.desired_state.templates} templates`} variant="outlined" />
-                                <Chip label={`${readiness.desired_state.groups.planned} planned groups`} variant="outlined" />
-                                <Chip label={`${readiness.desired_state.projected_groups} projected groups`} variant="outlined" />
-                                <Chip label={`${readiness.desired_state.linked_instances} linked instances`} variant="outlined" />
-                                <Tooltip title={readiness.desired_state.plan_revision}>
-                                    <Chip
-                                        label={`Plan ${readiness.desired_state.plan_revision.slice(0, 12)}`}
-                                        variant="outlined"
-                                    />
-                                </Tooltip>
-                            </Stack>
-                            {readiness.checks
-                                .filter((check) => check.status !== "pass")
-                                .map((check) => (
-                                    <Alert
-                                        severity={check.status === "fail" && check.required ? "warning" : "info"}
-                                        key={check.key}
-                                    >
-                                        <strong>{check.category}:</strong> {check.detail}
-                                    </Alert>
-                                ))}
-                        </>
-                    )}
-                </Stack>
-            </Paper>
 
             <Paper sx={{ overflowX: "auto" }}>
                 <Table size="small">

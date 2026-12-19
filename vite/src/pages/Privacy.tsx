@@ -185,7 +185,7 @@ export default function Privacy() {
                                 ["Role", "Your assigned role in the lab (student or admin), set by KNF staff."],
                                 ["Account creation date", "Timestamp of first login or manual account creation."],
                                 ["Last login date", "Updated on every successful authentication."],
-                                ["VM instance records", "Name, template, Proxmox VM ID, creation time, expiry time, and power state of virtual machines assigned to you."],
+                                ["VM instance records", "Name, template, Incus VM name, creation time, expiry time, and power state of virtual machines assigned to you."],
                                 ["Session cookie", "A signed httpOnly JWT cookie, valid 24 hours, containing your account key and role. Not readable by JavaScript."],
                             ]}
                         />
@@ -232,7 +232,7 @@ export default function Privacy() {
                         </P>
                         <BulletList
                             items={[
-                                ["Proxmox VE", "Hypervisor that creates and manages virtual machines. Your account key is linked to any VM created for you."],
+                                ["Incus", "Hypervisor that creates and manages virtual machines. Your account key is linked to any VM created for you."],
                                 ["Apache Guacamole", "Browser-based console access to your VM. A Guacamole user account is created under your account key and deleted when your account is removed."],
                                 ["Grafana Loki", "Log aggregation system. Retains application logs (including your account key) for up to 90 days. Accessible to KNF administrators only."],
                             ]}

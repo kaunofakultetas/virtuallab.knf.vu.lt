@@ -6,10 +6,6 @@
 //  concerned; DELETE resets to the default rather than
 //  removing the row, so a setting can never disappear.
 //
-//  Flipping settings.network.mode to "active" is special:
-//  it is refused (409, with the failing checks) until the
-//  network readiness report passes.
-//
 //    GET    /metadata      — all settings with defaults
 //    PATCH  /metadata/:key — update one setting
 //    DELETE /metadata/:key — reset one setting to default
@@ -26,7 +22,6 @@ import {
 } from "@/types/validators/metadata.zod";
 import { logger } from "@/utils/logger";
 import { metadata } from "@/utils/metadata";
-import { getNetworkReadiness } from "@/network/readiness";
 import { Router } from "express";
 
 const router = Router();
@@ -70,11 +65,8 @@ router.get("/", isAuthenticated, isAdmin, async (_req, res) => {
 // PATCH /metadata/:key
 // -----------------------------------------------------------
 //
-// Updates one known setting. The network-mode value is
-// checked by hand here (the generic schema only knows
-// "scalar"), and going active runs the full readiness
-// report first — failing required checks come back in the
-// 409 body so the UI can show WHY.
+// Updates one known setting, type-checked against its
+// default.
 //
 // Used by:
 //   - admin/Settings.tsx — the edit dialog
@@ -130,11 +122,7 @@ router.patch(
         const NON_NEGATIVE_KEYS = [
             "settings.limits.vmPerStudent",
             "settings.limits.maxRuntimeHours",
-            "settings.proxmox.storageReserveBytes",
-            "settings.proxmox.minVmId",
             "settings.instances.defaultRuntimeHours",
-            "settings.instances.ipWaitTimeoutMs",
-            "settings.instances.ipPollIntervalMs",
             "settings.guacamole.requestTimeoutMs",
         ];
         if (NON_NEGATIVE_KEYS.includes(key) && (value as number) < 0) {
@@ -143,27 +131,7 @@ router.patch(
                 .json({ error: `${key} must not be negative` });
         }
 
-        if (
-            key === "settings.network.mode" &&
-            req.body.value !== "legacy" &&
-            req.body.value !== "dry-run" &&
-            req.body.value !== "active"
-        ) {
-            return res.status(400).json({ error: "Invalid network mode" });
-        }
-
         try {
-            if (key === "settings.network.mode" && req.body.value === "active") {
-                const readiness = await getNetworkReadiness();
-                if (!readiness.ready_for_active) {
-                    return res.status(409).json({
-                        error: "Active networking readiness checks failed",
-                        checks: readiness.checks.filter(
-                            (check) => check.required && check.status !== "pass",
-                        ),
-                    });
-                }
-            }
             await metadata.set(key, req.body.value);
             res.json({ key, value: req.body.value });
         } catch (err) {

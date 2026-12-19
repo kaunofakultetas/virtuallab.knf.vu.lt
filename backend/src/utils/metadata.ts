@@ -15,12 +15,8 @@
 //  Used by:
 //    - index.ts — initDefaults() on boot
 //    - metadata.route.ts — the admin settings UI
-//    - network/mode.ts, network/gateway-plan.ts — network
-//      settings reads
 //    - instances (controller + route), guacamole/api.ts —
 //      per-feature limits and timeouts
-//    - scripts/setGatewayRuntimeSettings.ts — the operator
-//      CLI for the gateway.* keys
 // -----------------------------------------------------------
 
 import { pool } from "./db";
@@ -57,12 +53,6 @@ export type MetaValue =
 
 const defaults: Record<string, MetaValue> = {
     "settings.limits.vmPerStudent": 1,
-    "settings.network.mode": "legacy",
-    "settings.network.insideIpPrefix": "10.10.",
-    "settings.instances.ipWaitTimeoutMs": 60_000,
-    "settings.instances.ipPollIntervalMs": 2_000,
-    "settings.proxmox.minVmId": 10_000,
-    "settings.proxmox.storageReserveBytes": 2_147_483_648,
     "settings.instances.defaultRuntimeHours": 3,
     // Ceiling on an instance's TOTAL life, measured from created_at.
     // defaultRuntimeHours sets the initial window and bounds nothing after
@@ -71,14 +61,6 @@ const defaults: Record<string, MetaValue> = {
     "settings.limits.maxRuntimeHours": 24,
     "settings.guacamole.parentIdentifier": "1",
     "settings.guacamole.requestTimeoutMs": 10_000,
-    // Gateway guest facts that cannot be derived from the database. They stay
-    // empty until the VM exists and its real interface names are observed;
-    // reading them fails closed, so policy is never rendered against guessed
-    // names.
-    "settings.network.gateway.trunkInterface": "",
-    "settings.network.gateway.uplinkInterface": "",
-    "settings.network.gateway.managementInterface": "",
-    "settings.network.gateway.upstreamResolvers": [],
 };
 
 

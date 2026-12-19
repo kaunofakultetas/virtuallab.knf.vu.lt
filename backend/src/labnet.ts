@@ -21,6 +21,8 @@
 //
 //  Used by:
 //    - index.ts — sync at boot and every 10 s
+//    - controllers/instances.controller.ts — names and
+//      addresses; a sync before each new VM starts
 //    - network/policy.ts, lab-profiles and templates controllers
 //      — requestSync after a policy change
 //    - routes/metrics.route.ts — labnetMetrics
@@ -31,7 +33,6 @@ import { Agent, fetch } from "undici";
 import { pool } from "@/utils/db";
 import { logger } from "@/utils/logger";
 import { labnetSyncErrorsTotal } from "@/utils/metrics";
-import { sessionPortsForTemplate } from "@/network/vm-firewall";
 import type { ConnectionConfig, ConnectionType } from "@/types/templates";
 
 // labnet accepts taps matching ^lnt-[a-z0-9]{1,11}$; an INT id is at most six
@@ -78,8 +79,34 @@ export type Snapshot = {
     peerings: PeeringRow[];
 };
 
-// Groups that hold an allocation; 'deleting' groups are left out, so their
-// VMs lose the network first (fail closed).
+// The TCP ports Access may open a session on: RDP for a Guacamole template,
+// or the configured SSH or web port. A template with no connection type is
+// refused rather than defaulted, so a VM never gets a port it does not use.
+export function sessionPortsForTemplate(
+    connectionType: ConnectionType | null | undefined,
+    connectionConfig: ConnectionConfig | null | undefined,
+): number[] {
+    const config = (connectionConfig ?? {}) as Record<string, unknown>;
+    const configured = typeof config.port === "number" ? config.port : undefined;
+    const port = (p: number) => {
+        if (!Number.isInteger(p) || p < 1 || p > 65535) {
+            throw new Error(`Session port must be 1-65535, received ${p}`);
+        }
+        return p;
+    };
+    switch (connectionType) {
+        case "guacamole":
+            return [3389];
+        case "ssh":
+            return [port(configured ?? 22)];
+        case "web":
+            return [port(configured ?? 80)];
+        default:
+            throw new Error(`Unsupported connection type: ${String(connectionType)}`);
+    }
+}
+
+// Every group: a group exists while it has VMs, and always has a slot.
 const GROUPS_SQL = `
     SELECT network_group.id, network_group.slot,
            profile.allow_same_group, profile.allow_spoofing,
@@ -92,18 +119,16 @@ const GROUPS_SQL = `
     FROM network_groups network_group
     JOIN lab_profiles profile ON profile.id = network_group.profile_id
     LEFT JOIN allowed_web_domains domain ON domain.profile_id = profile.id
-    WHERE network_group.slot IS NOT NULL
-      AND network_group.state IN ('creating', 'active', 'error')
     GROUP BY network_group.id, profile.id
     ORDER BY network_group.id`;
 
-// Quarantined VMs and VMs without an address are left out: no network.
+// Every VM, including one still being built: labnet must know its tap
+// before it boots.
 const VMS_SQL = `
     SELECT instance.id, instance.network_group_id AS group_id, instance.ip_host,
            template.connection_type::text AS connection_type, template.connection_config
     FROM instances instance
     LEFT JOIN templates template ON template.id = instance.template_id
-    WHERE instance.ip_host IS NOT NULL AND NOT instance.quarantined
     ORDER BY instance.id`;
 
 const PEERINGS_SQL = `

@@ -3,22 +3,21 @@
 //
 //  Mounted at /templates. Listing is role-aware; the rest is
 //  admin CRUD plus a validation probe that checks the
-//  backing Proxmox VM really is a template.
+//  template's image is on the Incus host.
 //
 //    GET    /templates              — list (role-filtered)
 //    GET    /templates/:id          — one template (admin)
 //    POST   /templates              — create (admin)
 //    DELETE /templates/:id          — delete (admin)
 //    PATCH  /templates/:id          — update (admin)
-//    GET    /templates/:id/validate — Proxmox-side check
+//    GET    /templates/:id/validate — Incus-side check
 // -----------------------------------------------------------
 
 import { Instances } from "@/controllers/instances.controller";
 import { Templates } from "@/controllers/templates.controller";
 import { isAdmin, isAuthenticated } from "@/middleware/auth.middleware";
 import { validateRequest } from "@/middleware/zod-validation.middleware";
-import { proxmox } from "@/proxmox";
-import { ProxmoxApiError } from "@/proxmox/types";
+import { incus } from "@/incus";
 import { CreateTemplateDTO, UpdateTemplateDTO } from "@/types/templates";
 import {
     createTemplateSchema,
@@ -121,9 +120,9 @@ router.get(
 // POST /templates
 // -----------------------------------------------------------
 //
-// Rejects a duplicate proxmox_id up front. The optional
-// connection_type/connection_config pass straight through to
-// Templates.create, which defaults them to "guacamole" / {}.
+// Several templates may share an image (with different
+// connection settings). The optional fields pass straight
+// through to Templates.create, which supplies the defaults.
 //
 // Used by:
 //   - admin/Templates.tsx — the create dialog
@@ -139,24 +138,21 @@ router.post(
             type,
             name,
             description,
-            proxmox_id,
+            image,
+            cpu,
+            memory_mib,
             connection_type,
             connection_config,
         } = req.body as CreateTemplateDTO;
 
         try {
-            const existingTemplate = await Templates.getByProxmoxId(proxmox_id);
-            if (existingTemplate != null) {
-                return res.status(400).json({
-                    error: "Template with this proxmox_id already exists",
-                });
-            }
-
             const template = await Templates.create({
                 type,
                 name,
                 description,
-                proxmox_id,
+                image,
+                cpu,
+                memory_mib,
                 connection_type,
                 connection_config,
             });
@@ -272,11 +268,10 @@ router.patch(
 // GET /templates/:id/validate
 // -----------------------------------------------------------
 //
-// Checks the backing VM on the Proxmox side: it must exist
-// and be a real template (template flag set); the
-// template_image tag is only a warning. Proxmox errors are
-// unwrapped so the UI can distinguish "VM gone" (404,
-// PROXMOX_VM_NOT_FOUND) from "Proxmox broke" (502).
+// Checks that the template's image alias exists on the
+// Incus host (404 otherwise). An image without
+// properties.firmware boots UEFI with Secure Boot, which the
+// templates saved from Proxmox cannot: that is a warning.
 //
 // Used by:
 //   - admin/Templates.tsx / TemplateDetails.tsx — the
@@ -294,85 +289,33 @@ router.get(
             : req.params.id;
         const id = parseInt(idAsString);
 
-        let templateProxmoxId: string | null = null;
-
         try {
-            const warnings: string[] = [];
-
             const template = await Templates.getById(id);
             if (!template) {
                 return res.status(404).json({ error: "Template not found" });
             }
-
-            const proxmox_id = template.proxmox_id;
-            templateProxmoxId = proxmox_id;
-            const status = await proxmox.getVm(proxmox_id);
-
-            // Is container a template?
-            if (status.template !== 1) {
-                return res
-                    .status(400)
-                    .json({ error: "Proxmox container is not a template" });
+            const image = (await incus().listImages()).find((i) =>
+                i.aliases.some((a) => a.name === template.image),
+            );
+            if (!image) {
+                return res.status(404).json({
+                    error: "Template image not found",
+                    message: `No VM image with the alias '${template.image}' is on the Incus host. Import it, or change the template's image.`,
+                    code: "INCUS_IMAGE_NOT_FOUND",
+                });
             }
-
-            // Does it have the template_image tag?
-            if (!status.tags || !status.tags.includes("template_image")) {
-                warnings.push(
-                    "Proxmox container does not have the 'template_image' tag",
-                );
+            const warnings: string[] = [];
+            if (!image.properties?.firmware) {
+                warnings.push("The image has no firmware property, so VMs boot UEFI with Secure Boot");
             }
-
             return res.json({ valid: true, warnings });
         } catch (err) {
             logger.error(err, "Error validating template:");
-
-            if (err instanceof ProxmoxApiError) {
-                const details =
-                    typeof err.details === "object" && err.details !== null
-                        ? (err.details as Record<string, unknown>)
-                        : null;
-                const proxmoxMessage =
-                    typeof details?.message === "string"
-                        ? details.message
-                        : null;
-                const lowerMessage = proxmoxMessage?.toLowerCase() ?? "";
-
-                // Proxmox answers "does not exist" as a 500, not a 404 —
-                // translate it for the client.
-                if (
-                    err.status === 500 &&
-                    lowerMessage.includes("does not exist")
-                ) {
-                    return res.status(404).json({
-                        error: "Template VM not found in Proxmox",
-                        message:
-                            `Template with proxmox_id '${templateProxmoxId ?? "unknown"}' does not exist on the configured Proxmox node. ` +
-                            "Verify the VM ID and node, or update the template record.",
-                        code: "PROXMOX_VM_NOT_FOUND",
-                        proxmox: {
-                            path: err.path,
-                            status: err.status,
-                            message: proxmoxMessage,
-                        },
-                    });
-                }
-
-                return res.status(502).json({
-                    error: "Proxmox validation failed",
-                    message:
-                        proxmoxMessage ??
-                        "Proxmox returned an unexpected error while validating this template.",
-                    code: "PROXMOX_VALIDATION_FAILED",
-                    proxmox: {
-                        path: err.path,
-                        status: err.status,
-                    },
-                });
-            }
-
-            return res
-                .status(500)
-                .json({ error: "Failed to validate template" });
+            return res.status(502).json({
+                error: "Incus validation failed",
+                message: err instanceof Error ? err.message : "Incus returned an unexpected error.",
+                code: "INCUS_VALIDATION_FAILED",
+            });
         }
     },
 );

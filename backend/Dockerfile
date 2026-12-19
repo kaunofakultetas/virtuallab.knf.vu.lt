@@ -15,8 +15,6 @@ WORKDIR /app
 # otherwise ship cookies that are legal to send over plaintext HTTP.
 ENV NODE_ENV=production
 
-RUN apk add --no-cache openssh-client
-
 RUN addgroup -g 1001 -S nodejs && \
     adduser -S nodejs -u 1001
 

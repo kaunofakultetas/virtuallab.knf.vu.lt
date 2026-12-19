@@ -29,7 +29,7 @@ test("a VM's whole life on a real Incus", { skip, timeout: 600_000 }, async () =
         assert.equal((await c.info()).auth, "trusted");
         assert.ok((await c.listImages()).some((i) => i.aliases.some((a) => a.name === "t-alpine")), "t-alpine is listed");
 
-        const config = { ...vmConfig({ cpu: 1, memory_mib: 512 }, { properties: {} }, "s3cret-pw"), "security.secureboot": "false" };
+        const config = { ...vmConfig({ cpu: 1, memory_mib: 512 }, { properties: {} }, "s3cret-pw", vm.mac), "security.secureboot": "false" };
         await c.createVm({ ...vm, config });
         await c.setState(vm.name, "start");
         await c.setState(vm.name, "start"); // already running: a no-op

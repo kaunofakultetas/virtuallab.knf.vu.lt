@@ -19,10 +19,9 @@
 //
 //  Background jobs (toad-scheduler):
 //    every 10 s  — labnet policy sync (when LABNET_SOCKET is set)
-//    every 15 s  — instance status sync from Proxmox
+//    every 15 s  — instance status sync from Incus (+ orphan VMs)
 //    every 15 s  — Prometheus gauge refresh (pollMetrics)
 //    every 1 m   — expired instance removal
-//    every 10 m  — network drift reconciliation
 // -----------------------------------------------------------
 
 // Shared singletons
@@ -59,8 +58,6 @@ import { errorHandlerMiddleware } from "@/middleware/error-handler.middleware";
 // fatal on Node 25 -- while `preventOverrun` is silently inert because the task
 // is considered finished the moment the promise is created.
 import { AsyncTask, SimpleIntervalJob, ToadScheduler } from "toad-scheduler";
-import { reconcileNetworkDrift } from "@/network/drift-reconciler";
-import { DRIFT_RECONCILER_PRINCIPAL } from "@/network/drift-principal";
 import express, { Application, Request, Response } from "express";
 import cookieParser from "cookie-parser";
 import { Server } from "http";
@@ -271,7 +268,7 @@ async function bootstrap() {
                 "instance status update",
                 async () => {
                     try {
-                        await Instances.fetchAndUpdateStatuses();
+                        await Instances.syncStatuses();
                     } catch (error) {
                         logger.error(error, "Failed to update instance statuses");
                     }
@@ -279,10 +276,12 @@ async function bootstrap() {
                 (err) =>
                     logger.error(err, "Failed to update instance statuses"),
             ),
+            // An Incus call can outlast the interval (deleting an orphan).
+            { preventOverrun: true },
         );
         scheduler.addSimpleIntervalJob(updInstanceStJob);
 
-        // Refresh Prometheus gauges (Postgres counts + Proxmox + Guacamole)
+        // Refresh Prometheus gauges (Postgres counts + Incus + Guacamole)
         const metricsPollJob = new SimpleIntervalJob(
             { seconds: 15 },
             new AsyncTask(
@@ -310,35 +309,9 @@ async function bootstrap() {
                 (err) =>
                     logger.error(err, "Failed to remove expired instances"),
             ),
-        );
-        scheduler.addSimpleIntervalJob(removeExpiredInstancesJob);
-
-        // Re-converge network infrastructure that drifted outside a
-        // provisioning or teardown request: a hand edit, a guest reboot that
-        // lost a runtime-only setting, a reconciliation that failed after its
-        // trigger had gone. It observes first and only repairs what actually
-        // drifted, because an unconditional apply reloads Squid and would
-        // disturb every session on a schedule.
-        //
-        // Ten minutes is a compromise: long enough that a healthy stack is only
-        // being read from, short enough that drift is repaired before anybody
-        // files a ticket about it. `preventOverrun` matters because a repair
-        // holds the reconciliation lock for as long as the appliances take.
-        const networkDriftJob = new SimpleIntervalJob(
-            { minutes: 10 },
-            new AsyncTask(
-                "network drift reconciliation",
-                async () => {
-                    const report = await reconcileNetworkDrift(DRIFT_RECONCILER_PRINCIPAL);
-                    if (report.drifted.length > 0 || report.failed.length > 0) {
-                        logger.info(report, "Network drift reconciliation completed");
-                    }
-                },
-                (err) => logger.error(err, "Network drift reconciliation failed"),
-            ),
             { preventOverrun: true },
         );
-        scheduler.addSimpleIntervalJob(networkDriftJob);
+        scheduler.addSimpleIntervalJob(removeExpiredInstancesJob);
 
         server = app.listen(port, "0.0.0.0", () => {
             logger.info(`Server is running on http://0.0.0.0:${port}`);

@@ -17,7 +17,6 @@
 //    /admin/users             — user admin
 //    /admin/instances         — all-instances admin
 //    /admin/guacamole         — Guacamole connections
-//    /admin/proxmox-dashboard — Proxmox live view
 //    /admin/lab-profiles      — lab profile admin
 //    /admin/network           — network admin
 //    /admin/settings          — settings admin
@@ -44,7 +43,6 @@ const AdminTemplates = lazy(() => import("@/pages/admin/Templates"));
 const AdminTemplateDetails = lazy(() => import("@/pages/admin/TemplateDetails"));
 const AdminUsers = lazy(() => import("@/pages/admin/Users"));
 const AdminGuacamole = lazy(() => import("@/pages/admin/Guacamole"));
-const AdminProxmoxDashboard = lazy(() => import("@/pages/admin/ProxmoxDashboard"));
 const AdminInstances = lazy(() => import("@/pages/admin/AdminInstances"));
 const AdminSettings = lazy(() => import("@/pages/admin/Settings"));
 const AdminLabProfiles = lazy(() => import("@/pages/admin/LabProfiles"));
@@ -179,10 +177,6 @@ export const router = createBrowserRouter([
             {
                 path: "admin/guacamole",
                 element: <S><RequireAdmin><AdminGuacamole /></RequireAdmin></S>,
-            },
-            {
-                path: "admin/proxmox-dashboard",
-                element: <S><RequireAdmin><AdminProxmoxDashboard /></RequireAdmin></S>,
             },
             {
                 path: "admin/lab-profiles",

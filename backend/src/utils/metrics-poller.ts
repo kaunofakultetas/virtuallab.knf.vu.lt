@@ -2,7 +2,7 @@
 //  [*] Utils — the metrics poll loop
 //
 //  Refreshes every gauge in metrics.ts that mirrors external
-//  state: Postgres row counts, the Proxmox cluster view, and
+//  state: Postgres row counts, the lab VMs in Incus, and
 //  Guacamole sessions. The three sources run in parallel and
 //  fail independently — one dead source logs a warning and
 //  leaves its gauges stale (visible through the per-source
@@ -13,7 +13,7 @@
 //      via toad-scheduler
 // -----------------------------------------------------------
 
-import { proxmox } from "@/proxmox";
+import { incus } from "@/incus";
 import { guacamole } from "@/guacamole";
 import { pool } from "@/utils/db";
 import { logger } from "@/utils/logger";
@@ -23,15 +23,11 @@ import {
     guacamoleUsersTotal,
     metricsPollDurationSeconds,
     metricsPollLastSuccessTimestamp,
-    proxmoxNodeCpuRatio,
-    proxmoxNodeMemBytes,
-    proxmoxNodeUp,
-    proxmoxStorageBytes,
-    proxmoxVmCpuRatio,
-    proxmoxVmMemBytes,
-    proxmoxVmNetBytesTotal,
-    proxmoxVmUptimeSeconds,
-    proxmoxVmsTotal,
+    incusUp,
+    incusVmCpuSecondsTotal,
+    incusVmDiskBytes,
+    incusVmMemBytes,
+    incusVmsTotal,
     vlabInstancesTotal,
     vlabTemplatesTotal,
     vlabUsersTotal,
@@ -49,7 +45,7 @@ import {
 // -----------------------------------------------------------
 //
 // Wraps one source's poll in its own timer and last-success
-// stamp, and swallows its failure — a broken Proxmox API
+// stamp, and swallows its failure — a broken Incus API
 // must not stop the Postgres gauges from refreshing.
 //
 // Used by:
@@ -120,137 +116,55 @@ const pollPostgres = async () => {
 };
 
 
-// The subset of a /cluster/resources entry the poller reads; every field
-// beyond type/id is optional because node, vm and storage rows share the
-// same endpoint.
-type ClusterResource = {
-    type: string;
-    id: string;
-    node?: string;
-    name?: string;
-    vmid?: number;
-    status?: string;
-    cpu?: number;
-    maxcpu?: number;
-    mem?: number;
-    maxmem?: number;
-    disk?: number;
-    maxdisk?: number;
-    uptime?: number;
-    netin?: number;
-    netout?: number;
-    storage?: string;
-    online?: number;
-};
-
-
-
-
-
-
-
-
 // -----------------------------------------------------------
-// pollProxmox
+// pollIncus
 // -----------------------------------------------------------
 //
-// Node, storage and VM gauges from three parallel
-// /cluster/resources reads. Everything is reset-then-set so
-// removed nodes/VMs/storages vanish from the export.
+// Per-VM gauges from one GET /1.0/instances?recursion=2.
+// Reset-then-set, so deleted VMs vanish from the export.
+// Without incus-agent in the guest, Incus reports CPU and
+// memory as 0 (checked on 6.0.4), so zeros are left out
+// rather than exported as a VM doing nothing; disk usage
+// comes from the pool and is always real.
 //
 // Used by:
 //   - pollMetrics (below)
 // -----------------------------------------------------------
 
-const pollProxmox = async () => {
-    const [nodes, vms, storages] = await Promise.all([
-        proxmox.getClusterResources("node") as Promise<ClusterResource[]>,
-        proxmox.getClusterResources("vm") as Promise<ClusterResource[]>,
-        proxmox.getClusterResources("storage") as Promise<ClusterResource[]>,
-    ]);
-
-    proxmoxNodeUp.reset();
-    proxmoxNodeCpuRatio.reset();
-    proxmoxNodeMemBytes.reset();
-    for (const node of nodes) {
-        const nodeLabel = node.node ?? node.name ?? node.id;
-        proxmoxNodeUp.set({ node: nodeLabel }, node.status === "online" ? 1 : 0);
-        if (typeof node.cpu === "number") {
-            proxmoxNodeCpuRatio.set({ node: nodeLabel }, node.cpu);
-        }
-        if (typeof node.mem === "number") {
-            proxmoxNodeMemBytes.set(
-                { node: nodeLabel, kind: "used" },
-                node.mem,
-            );
-        }
-        if (typeof node.maxmem === "number") {
-            proxmoxNodeMemBytes.set(
-                { node: nodeLabel, kind: "total" },
-                node.maxmem,
-            );
-        }
+const pollIncus = async () => {
+    let vms;
+    try {
+        vms = await incus().listInstances();
+    } catch (err) {
+        incusUp.set(0);
+        throw err;
     }
+    incusUp.set(1);
 
-    proxmoxStorageBytes.reset();
-    for (const storage of storages) {
-        const nodeLabel = storage.node ?? "shared";
-        const storageLabel = storage.storage ?? storage.id;
-        if (typeof storage.disk === "number") {
-            proxmoxStorageBytes.set(
-                { node: nodeLabel, storage: storageLabel, kind: "used" },
-                storage.disk,
-            );
-        }
-        if (typeof storage.maxdisk === "number") {
-            proxmoxStorageBytes.set(
-                { node: nodeLabel, storage: storageLabel, kind: "total" },
-                storage.maxdisk,
-            );
-        }
-    }
-
-    // Per-VM metrics: only emit for VMs visible in /cluster/resources. The full
-    // VM list can be hundreds of items in a busy lab, so we cap the per-vm gauges
-    // to non-template entries to avoid explosion.
-    proxmoxVmCpuRatio.reset();
-    proxmoxVmMemBytes.reset();
-    proxmoxVmUptimeSeconds.reset();
-    proxmoxVmNetBytesTotal.reset();
+    incusVmCpuSecondsTotal.reset();
+    incusVmMemBytes.reset();
+    incusVmDiskBytes.reset();
+    incusVmsTotal.reset();
     const statusCounts: Record<string, number> = {};
     for (const vm of vms) {
-        const status = vm.status ?? "unknown";
-        statusCounts[status] = (statusCounts[status] ?? 0) + 1;
-
-        if (vm.vmid === undefined) continue;
-        const labels = { vmid: String(vm.vmid), name: vm.name ?? "" };
-
-        if (typeof vm.cpu === "number") {
-            proxmoxVmCpuRatio.set(labels, vm.cpu);
+        statusCounts[vm.status] = (statusCounts[vm.status] ?? 0) + 1;
+        const state = vm.state;
+        if (!state) continue;
+        if (typeof state.cpu?.usage === "number" && state.cpu.usage > 0) {
+            incusVmCpuSecondsTotal.set({ vm: vm.name }, state.cpu.usage / 1e9);
         }
-        if (typeof vm.mem === "number") {
-            proxmoxVmMemBytes.set({ ...labels, kind: "used" }, vm.mem);
+        if (typeof state.memory?.usage === "number" && state.memory.usage > 0) {
+            incusVmMemBytes.set({ vm: vm.name, kind: "used" }, state.memory.usage);
         }
-        if (typeof vm.maxmem === "number") {
-            proxmoxVmMemBytes.set({ ...labels, kind: "total" }, vm.maxmem);
+        if (typeof state.memory?.total === "number" && state.memory.total > 0) {
+            incusVmMemBytes.set({ vm: vm.name, kind: "total" }, state.memory.total);
         }
-        if (typeof vm.uptime === "number") {
-            proxmoxVmUptimeSeconds.set(labels, vm.uptime);
-        }
-        if (typeof vm.netin === "number") {
-            proxmoxVmNetBytesTotal.set({ ...labels, direction: "in" }, vm.netin);
-        }
-        if (typeof vm.netout === "number") {
-            proxmoxVmNetBytesTotal.set(
-                { ...labels, direction: "out" },
-                vm.netout,
-            );
+        if (typeof state.disk?.root?.usage === "number") {
+            incusVmDiskBytes.set({ vm: vm.name }, state.disk.root.usage);
         }
     }
-
-    proxmoxVmsTotal.reset();
     for (const [status, count] of Object.entries(statusCounts)) {
-        proxmoxVmsTotal.set({ status }, count);
+        incusVmsTotal.set({ status }, count);
     }
 };
 
@@ -308,7 +222,7 @@ const pollGuacamole = async () => {
 export const pollMetrics = async () => {
     await Promise.all([
         recordSource("postgres", pollPostgres),
-        recordSource("proxmox", pollProxmox),
+        recordSource("incus", pollIncus),
         recordSource("guacamole", pollGuacamole),
     ]);
 };

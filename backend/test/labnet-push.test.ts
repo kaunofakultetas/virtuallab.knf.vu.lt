@@ -56,8 +56,7 @@ async function setup() {
     await db.pool.query("INSERT INTO users (vu_id, role) VALUES ('s1', 'student')");
     const profile = (await db.pool.query("SELECT id FROM lab_profiles WHERE is_default")).rows[0].id;
     await db.pool.query(
-        `INSERT INTO network_groups (owner_id, profile_id, state, vlan_tag, vnet_name, subnet_cidr)
-         VALUES ('s1', $1, 'active', 2005, 'lab2005', '10.200.5.0/24')`, [profile]);
+        `INSERT INTO network_groups (owner_id, profile_id, slot) VALUES ('s1', $1, 5)`, [profile]);
     const fake = await fakeLabnet();
     return { db, fake, profile, target: { socket: fake.socket, db: db.pool } };
 }

@@ -51,12 +51,12 @@ const STUDENT_SAFE_CONNECTION_CONFIG = `
     )) AS connection_config`;
 
 export const STUDENT_TEMPLATE_COLUMNS = `
-    id, type, name, description, proxmox_id, visible_to_students,
+    id, type, name, description, image, cpu, memory_mib, visible_to_students,
     connection_type, ${STUDENT_SAFE_CONNECTION_CONFIG}, created_at, updated_at`;
 
 export const STUDENT_TEMPLATE_COLUMNS_ALIASED = `
     template.id, template.type, template.name, template.description,
-    template.proxmox_id, template.visible_to_students, template.connection_type,
+    template.image, template.cpu, template.memory_mib, template.visible_to_students, template.connection_type,
     jsonb_strip_nulls(jsonb_build_object(
         'port', template.connection_config->'port',
         'protocol', template.connection_config->'protocol'
@@ -88,19 +88,6 @@ export const Templates = {
         return res.rows as Template[];
     },
 
-    getByProxmoxId: async (proxmoxId: string): Promise<Template | null> => {
-        const res = await pool.query(
-            `SELECT * FROM templates WHERE proxmox_id = $1`,
-            [proxmoxId],
-        );
-
-        if (res.rows.length === 0) {
-            return null;
-        } else {
-            return res.rows[0] as Template;
-        }
-    },
-
     // Admins see everything; students only what is flagged visible. An
     // unknown template ID answers false, not an error.
     hasAccess: async (role: UserRole, templateId: number): Promise<boolean> => {
@@ -127,17 +114,18 @@ export const Templates = {
         try {
             await client.query("BEGIN");
             const res = await client.query(
-                `INSERT INTO templates (type, name, proxmox_id, description, connection_type, connection_config, nic_model)
-                 VALUES ($1, $2, $3, $4, $5, $6, $7)
+                `INSERT INTO templates (type, name, image, cpu, memory_mib, description, connection_type, connection_config)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
                  RETURNING *`,
                 [
                     template.type,
                     template.name,
-                    template.proxmox_id,
+                    template.image,
+                    template.cpu ?? 2,
+                    template.memory_mib ?? 4096,
                     template.description || null,
                     template.connection_type ?? "guacamole",
                     JSON.stringify(template.connection_config ?? {}),
-                    template.nic_model ?? "virtio",
                 ],
             );
             const created = res.rows[0] as Template;
