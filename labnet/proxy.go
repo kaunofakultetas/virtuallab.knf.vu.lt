@@ -220,7 +220,7 @@ func (d *daemon) accept(r *tcp.ForwarderRequest) {
 	if p.proxyConns.Add(1) > maxProxyPerPort || d.proxyConns.Add(1) > maxProxyConns {
 		p.proxyConns.Add(-1)
 		d.proxyConns.Add(-1)
-		p.count(OverLimit)
+		p.note(connEntry(OverLimit, vmIP, dst, dport, ""))
 		r.Complete(true)
 		return
 	}
@@ -250,11 +250,16 @@ func (d *daemon) accept(r *tcp.ForwarderRequest) {
 	d.serveConn(p, pc, dst, dport)
 }
 
+// A log entry for a proxied connection. name must be a checked one or "".
+func connEntry(r Reason, vmIP, dst [4]byte, dport uint16, name string) LogEntry {
+	return LogEntry{Reason: r, Proto: protoTCP, Src: netip.AddrFrom4(vmIP), Dst: netip.AddrFrom4(dst), Dport: dport, Name: name}
+}
+
 func (d *daemon) serveConn(p *port, pc *proxyConn, dst [4]byte, dport uint16) {
 	if dport == 53 { // DNS over TCP to the gateway: spliced to the upstream
 		up, err := d.dial(netip.AddrPortFrom(d.cfg.UpstreamDNS.Addr(), d.cfg.UpstreamDNS.Port()), false)
 		if err != nil {
-			p.count(UpstreamFailed)
+			p.note(connEntry(UpstreamFailed, pc.ip, dst, dport, ""))
 			return
 		}
 		if pc.setUpstream(up) {
@@ -271,8 +276,13 @@ func (d *daemon) serveConn(p *port, pc *proxyConn, dst [4]byte, dport uint16) {
 		name, seen = readHost(pc.conn)
 	}
 	name = strings.ToLower(strings.TrimSuffix(name, "."))
+	logged := "" // only a name that passed validName reaches the log
+	if validName(name) {
+		logged = name
+	}
+	note := func(r Reason) { p.note(connEntry(r, pc.ip, dst, dport, logged)) }
 	refuse := func(r Reason) {
-		p.count(r) // before the close, so a client that sees the close sees the count
+		note(r) // before the close, so a client that sees the close sees the count
 		if dport == 80 {
 			msg := "labnet: this lab's allowlist does not include that site\n"
 			fmt.Fprintf(pc.conn, "HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s", len(msg), msg)
@@ -298,12 +308,12 @@ func (d *daemon) serveConn(p *port, pc *proxyConn, dst [4]byte, dport uint16) {
 	ips, err := d.resolver.LookupNetIP(ctx, "ip4", name+".")
 	cancel()
 	if err != nil || len(ips) == 0 {
-		p.count(UpstreamFailed)
+		note(UpstreamFailed)
 		return
 	}
 	for _, ip := range ips {
 		if !publicIP(ip) {
-			p.count(PrivateAddress)
+			note(PrivateAddress)
 			return
 		}
 	}
@@ -314,9 +324,10 @@ func (d *daemon) serveConn(p *port, pc *proxyConn, dst [4]byte, dport uint16) {
 		}
 	}
 	if err != nil {
-		p.count(UpstreamFailed)
+		note(UpstreamFailed)
 		return
 	}
+	note(Forward)
 	if pc.setUpstream(up) {
 		splice(pc.conn, up, seen)
 	}

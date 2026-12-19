@@ -8,19 +8,23 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"crypto/tls"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"regexp"
+	"strings"
 	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
 
+	"golang.org/x/net/dns/dnsmessage"
 	"golang.org/x/sys/unix"
 
-	"golang.org/x/net/dns/dnsmessage"
+	"virtuallab.knf.vu.lt/labnet"
 )
 
 func TestEgressDrops(t *testing.T) {
@@ -421,5 +425,88 @@ func TestProxyConnLimit(t *testing.T) {
 			t.Fatal("closing a connection did not free a slot")
 		}
 		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+// ---- what labnet reports ---------------------------------------------------------
+
+func (e *Env) get(path string) (*http.Response, []byte) {
+	e.t.Helper()
+	resp, err := e.client.Get("http://labnet" + path)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	return resp, body
+}
+
+func TestMetrics(t *testing.T) {
+	e := start(t, options{}, standardGroups()...)
+	e.expectBlocked(t, "QUIC", "lnt-a", "quic-denied", udpProbe(e.VM("a"), e.Inet, 443))
+	resp, body := e.get("/metrics")
+	if ct := resp.Header.Get("Content-Type"); ct != "text/plain; version=0.0.4; charset=utf-8" {
+		t.Fatalf("Content-Type %q", ct)
+	}
+	for _, want := range []string{
+		"# TYPE labnet_drops_total counter\n",
+		`labnet_drops_total{port="lnt-a",reason="quic-denied"} `,
+		`labnet_rx_frames_total{port="labnet-access"} `,
+		`labnet_tx_frames_total{port="lnt-b"} `,
+		"labnet_proxy_connections 0\n",
+	} {
+		if !strings.Contains(string(body), want) {
+			t.Fatalf("no %q in\n%s", want, body)
+		}
+	}
+	// Every sample line is name{labels} value.
+	sample := regexp.MustCompile(`^labnet_[a-z_]+(\{[a-z]+="[a-z0-9-]+"(,[a-z]+="[a-z0-9-]+")*\})? [0-9]+$`)
+	for _, line := range strings.Split(strings.TrimSpace(string(body)), "\n") {
+		if !strings.HasPrefix(line, "# ") && !sample.MatchString(line) {
+			t.Fatalf("not a sample line: %q", line)
+		}
+	}
+}
+
+func TestDecisionLog(t *testing.T) {
+	e := start(t, options{}, proxyGroups()...)
+	e.startDNS()
+	e.startWeb()
+	a, b, c := e.VM("a"), e.VM("b"), e.VM("c")
+	e.expectBlocked(t, "other.test", "lnt-a", "domain-denied", webProbe(a, nowhere, "https://other.test/", ""))
+	e.expectReach(t, "allowed.test", webProbe(a, nowhere, "https://allowed.test/", "sni=allowed.test"))
+	e.expectReach(t, "a->b", tcpProbe(a, b, b.IP, 8080, 0))
+	for range 5 {
+		tcpProbe(a, c, c.IP, 3389, 0)(100 * time.Millisecond)
+	}
+
+	var log labnet.PortLog
+	if resp, body := e.get("/ports/lnt-a/log"); resp.StatusCode != http.StatusOK || json.Unmarshal(body, &log) != nil {
+		t.Fatalf("GET log: %d %s", resp.StatusCode, body)
+	}
+	has := func(reason, name string, dport uint16, minCount uint64) bool {
+		for _, en := range log.Entries {
+			if en.Reason.String() == reason && en.Name == name && en.Dport == dport && en.Count >= minCount {
+				return true
+			}
+		}
+		return false
+	}
+	if !has("domain-denied", "other.test", 443, 1) || !has("forward", "allowed.test", 443, 1) {
+		t.Fatalf("proxy decisions missing: %+v", log.Entries)
+	}
+	// Retransmitted SYNs to another group merge into one entry.
+	if !has("cross-group-denied", "", 3389, 5) {
+		t.Fatalf("cross-group drops not merged: %+v", log.Entries)
+	}
+	found := false
+	for _, f := range log.Flows {
+		found = found || f.Dst.String() == b.IP.String() && f.Proto == 6 && f.Dport == 8080
+	}
+	if !found {
+		t.Fatalf("a->b:8080 not in the flows: %+v", log.Flows)
+	}
+	if resp, _ := e.get("/ports/lnt-zzz/log"); resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("unknown port: %d", resp.StatusCode)
 	}
 }

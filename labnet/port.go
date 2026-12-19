@@ -32,6 +32,7 @@ type port struct {
 	dead    atomic.Bool
 	closing atomic.Bool
 
+	log         portLog
 	dnsInflight atomic.Int32
 	proxyConns  atomic.Int32
 	proxyMu     sync.Mutex
@@ -59,6 +60,20 @@ func (p *port) removeProxied(pc *proxyConn) {
 }
 
 func (p *port) count(r Reason) { p.drops[r].Add(1) }
+
+// Counts a decision (unless it allowed something) and logs it.
+func (p *port) note(e LogEntry) {
+	if e.Reason != Forward {
+		p.count(e.Reason)
+	}
+	if e.Time.IsZero() {
+		e.Time = time.Now()
+	}
+	p.log.add(e)
+}
+
+// Counts and logs a dropped frame; f may be nil when nothing parsed.
+func (p *port) drop(r Reason, f []byte) { p.note(frameEntry(r, f, time.Now())) }
 
 // The host's MAC on labnet-access. It is learned from every frame the host
 // sends there, not read once at creation: systemd-udevd's default

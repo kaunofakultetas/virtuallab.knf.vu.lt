@@ -4,12 +4,15 @@ package labnet
 //   PUT /policy   replace the policy (full snapshot, never a diff)
 //   GET /policy   the live snapshot, as it was received
 //   GET /status   live revision and per-port counters
+//   GET /metrics  the same counters in Prometheus text format
+//   GET /ports/{tap}/log  a port's recent decisions and the flows it started
 // The backend compares /status's revision with the one it expects and
 // pushes again when they differ, so labnet never fetches anything.
 
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 )
@@ -32,7 +35,18 @@ func (d *daemon) handler() http.Handler {
 	mux.HandleFunc("PUT /policy", d.putPolicy)
 	mux.HandleFunc("GET /policy", d.getPolicy)
 	mux.HandleFunc("GET /status", d.getStatus)
+	mux.HandleFunc("GET /metrics", d.getMetrics)
+	mux.HandleFunc("GET /ports/{tap}/log", d.getLog)
 	return mux
+}
+
+// Every port, labnet-access first.
+func (d *daemon) allPorts() []*port {
+	ports := []*port{d.access}
+	for _, p := range *d.ports.Load() {
+		ports = append(ports, p)
+	}
+	return ports
 }
 
 func (d *daemon) putPolicy(w http.ResponseWriter, r *http.Request) {
@@ -82,11 +96,7 @@ func (d *daemon) getStatus(w http.ResponseWriter, r *http.Request) {
 	if p := d.store.cur.Load(); p != nil {
 		s.Revision, s.Generation = p.Revision, p.Generation
 	}
-	ports := []*port{d.access}
-	for _, p := range *d.ports.Load() {
-		ports = append(ports, p)
-	}
-	for _, p := range ports {
+	for _, p := range d.allPorts() {
 		ps := PortStatus{Ifindex: p.ifindex, RX: p.rx.Load(), TX: p.tx.Load()}
 		for r := range nReasons {
 			if n := p.drops[r].Load(); n != 0 {
@@ -99,6 +109,42 @@ func (d *daemon) getStatus(w http.ResponseWriter, r *http.Request) {
 		s.Ports[p.name] = ps
 	}
 	writeJSON(w, http.StatusOK, s)
+}
+
+// Prometheus text format 0.0.4. Port names match lnt-[a-z0-9]+ or are
+// labnet-access and reasons are fixed words, so nothing needs escaping. The
+// backend serves these on its own /metrics; Prometheus cannot scrape a Unix
+// socket.
+func (d *daemon) getMetrics(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
+	ports := d.allPorts()
+	fmt.Fprint(w, "# HELP labnet_drops_total Frames and connections labnet refused, by port and reason.\n# TYPE labnet_drops_total counter\n")
+	for _, p := range ports {
+		for r := range nReasons {
+			if n := p.drops[r].Load(); n != 0 {
+				fmt.Fprintf(w, "labnet_drops_total{port=%q,reason=%q} %d\n", p.name, r.String(), n)
+			}
+		}
+	}
+	fmt.Fprint(w, "# HELP labnet_rx_frames_total Frames read from a port.\n# TYPE labnet_rx_frames_total counter\n")
+	for _, p := range ports {
+		fmt.Fprintf(w, "labnet_rx_frames_total{port=%q} %d\n", p.name, p.rx.Load())
+	}
+	fmt.Fprint(w, "# HELP labnet_tx_frames_total Frames written to a port.\n# TYPE labnet_tx_frames_total counter\n")
+	for _, p := range ports {
+		fmt.Fprintf(w, "labnet_tx_frames_total{port=%q} %d\n", p.name, p.tx.Load())
+	}
+	fmt.Fprintf(w, "# HELP labnet_proxy_connections Open connections through the egress proxy.\n# TYPE labnet_proxy_connections gauge\nlabnet_proxy_connections %d\n", d.proxyConns.Load())
+}
+
+func (d *daemon) getLog(w http.ResponseWriter, r *http.Request) {
+	for _, p := range d.allPorts() {
+		if p.name == r.PathValue("tap") {
+			writeJSON(w, http.StatusOK, p.log.snapshot())
+			return
+		}
+	}
+	writeJSON(w, http.StatusNotFound, map[string]string{"error": "no such port"})
 }
 
 func writeJSON(w http.ResponseWriter, code int, v any) {

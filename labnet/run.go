@@ -185,13 +185,13 @@ func (d *daemon) handle(p *port, buf []byte, n int, vlan bool) {
 	}()
 	switch {
 	case n > len(buf):
-		p.count(Truncated)
+		p.drop(Truncated, nil)
 		return
 	case n < vnetHdrLen+ethHdrLen:
-		p.count(Malformed)
+		p.drop(Malformed, nil)
 		return
 	case vlan:
-		p.count(VLANTagged)
+		p.drop(VLANTagged, nil)
 		return
 	}
 	frame := buf[vnetHdrLen:n]
@@ -201,12 +201,16 @@ func (d *daemon) handle(p *port, buf []byte, n int, vlan bool) {
 	pol := d.store.cur.Load()
 	a := decide(pol, p.name, buf[:vnetHdrLen], frame)
 	if a.Drop != Forward {
-		p.count(a.Drop)
+		p.drop(a.Drop, frame)
 		return
 	}
-	if !p.tun && !p.bucket.take(a.Cost, time.Now()) {
-		p.count(RateLimited)
-		return
+	if !p.tun {
+		now := time.Now()
+		if !p.bucket.take(a.Cost, now) {
+			p.drop(RateLimited, frame)
+			return
+		}
+		p.log.flow(frame, now)
 	}
 	if a.Reply != nil {
 		p.writeReply(a.Reply)

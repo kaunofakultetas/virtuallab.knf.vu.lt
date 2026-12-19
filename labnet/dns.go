@@ -138,7 +138,7 @@ func (d *daemon) dnsQuery(p *port, vm *VM, udp []byte) {
 	if p.dnsInflight.Add(1) > maxDNSPerPort || d.dnsInflight.Add(1) > maxDNSInflight {
 		p.dnsInflight.Add(-1)
 		d.dnsInflight.Add(-1)
-		p.count(OverLimit)
+		p.note(LogEntry{Reason: OverLimit, Proto: protoUDP, Src: netip.AddrFrom4(vm.IP), Dst: netip.AddrFrom4(vm.Group.Gateway), Dport: 53})
 		return
 	}
 	go func() {
@@ -151,15 +151,18 @@ func (d *daemon) dnsQuery(p *port, vm *VM, udp []byte) {
 			}
 		}()
 		sport, payload := be16(udp[0:]), udp[8:]
+		refused := func(r Reason) {
+			p.note(LogEntry{Reason: r, Proto: protoUDP, Src: netip.AddrFrom4(vm.IP), Dst: netip.AddrFrom4(vm.Group.Gateway), Sport: sport, Dport: 53})
+		}
 		fwd, answer := checkQuery(payload)
 		if fwd != nil {
 			var err error
 			if answer, err = exchangeUDP(d.cfg.UpstreamDNS, fwd); err != nil {
-				p.count(UpstreamFailed)
+				refused(UpstreamFailed)
 				answer = servfail(fwd)
 			}
 		} else {
-			p.count(DNSDenied)
+			refused(DNSDenied)
 			if answer == nil {
 				return
 			}
