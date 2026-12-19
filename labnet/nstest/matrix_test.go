@@ -697,3 +697,49 @@ func TestAccessHostMACChanges(t *testing.T) {
 	e.expectReach(t, "access -> a after the host's MAC changed", tcpProbe(e.Access, a, a.IP, sessionPort, 0))
 	e.expectReach(t, "access pings a after the change", pingProbe(e.Access, a.IP, nil))
 }
+
+// A TAP labnet does not switch (another name, not in the policy) is still
+// closed to the host: Incus lets the lab project's certificate create a p2p
+// NIC with any name, or a routed one. A TUN device is not a VM NIC and is
+// left alone.
+func TestForeignTapSealed(t *testing.T) {
+	e := start(t, options{}, standardGroups()...)
+	add := func(name string, mode netlink.TuntapMode) netlink.Link {
+		t.Helper()
+		l := &netlink.Tuntap{LinkAttrs: netlink.LinkAttrs{Name: name}, Mode: mode}
+		if err := netlink.LinkAdd(l); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { netlink.LinkDel(l) })
+		link, err := netlink.LinkByName(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return link
+	}
+	sealed := func(l netlink.Link) bool {
+		filters, _ := netlink.FilterList(l, netlink.HANDLE_MIN_INGRESS)
+		for _, f := range filters {
+			if m, ok := f.(*netlink.MatchAll); ok && f.Attrs().Priority == 1 && len(m.Actions) == 1 {
+				if g, ok := m.Actions[0].(*netlink.GenericAction); ok && g.Attrs().Action == netlink.TC_ACT_SHOT {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	tap := add("eth9", netlink.TUNTAP_MODE_TAP)
+	tun := add("tun9", netlink.TUNTAP_MODE_TUN)
+	for deadline := time.Now().Add(2 * time.Second); !sealed(tap); time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("a TAP outside the policy did not get the ingress drop")
+		}
+	}
+	time.Sleep(200 * time.Millisecond) // several attach rounds
+	if sealed(tun) {
+		t.Fatal("a TUN device got the ingress drop")
+	}
+	if _, ok := e.status().Ports["eth9"]; ok {
+		t.Fatal("labnet attached to a TAP that is not in the policy")
+	}
+}

@@ -7,6 +7,12 @@ package labnet
 // host kernel never processes a frame from it. AF_PACKET sees frames before
 // tc, so labnet itself is unaffected.
 //
+// Every other TAP on the host gets the same drop, in the policy or not. On the
+// lab host every TAP is a VM NIC, and the lab project lets the backend's
+// certificate create NICs labnet would not recognise: a p2p NIC with another
+// name, or a routed one (stage 3a). Their frames must not reach the host
+// kernel either; such a VM simply has no network.
+//
 // ponytail: polls instead of subscribing to netlink link events; a poll is
 // the resync path either way, and one second is well within a VM's boot time.
 
@@ -44,6 +50,7 @@ func (d *daemon) sync() {
 		byName[l.Attrs().Name] = l
 	}
 	pol := d.store.cur.Load()
+	d.sealTaps(links)
 	old := *d.ports.Load()
 	next := make(map[string]*port, len(old))
 
@@ -80,6 +87,30 @@ func (d *daemon) sync() {
 		}
 	}
 	d.ports.Store(&next)
+}
+
+// Puts the ingress drop on every TAP except labnet-access, once per
+// interface (an interface that is recreated gets a new ifindex).
+func (d *daemon) sealTaps(links []netlink.Link) {
+	sealed := make(map[int]bool, len(d.sealed))
+	for _, l := range links {
+		t, ok := l.(*netlink.Tuntap)
+		a := l.Attrs()
+		if !ok || t.Mode != netlink.TUNTAP_MODE_TAP || a.Index == d.access.ifindex {
+			continue
+		}
+		if !d.sealed[a.Index] {
+			if err := ingressDrop(l); err != nil {
+				d.log.Error("cannot close a TAP to the host", "interface", a.Name, "err", err)
+				continue
+			}
+			if pol := d.store.cur.Load(); pol == nil || pol.ByTap[a.Name] == nil {
+				d.log.Warn("dropping everything from a TAP that is not in the policy", "interface", a.Name)
+			}
+		}
+		sealed[a.Index] = true
+	}
+	d.sealed = sealed
 }
 
 func (d *daemon) attach(l netlink.Link) (*port, error) {

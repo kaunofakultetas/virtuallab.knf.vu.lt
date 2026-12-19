@@ -46,6 +46,7 @@ type daemon struct {
 	// Taps that failed verification, by name and ifindex, so a refusal is
 	// logged once rather than every poll.
 	refused     map[string]int
+	sealed      map[int]bool // ifindexes of TAPs with the ingress drop (attach loop only)
 	dnsInflight atomic.Int32
 
 	ctx        context.Context // cancelled when labnet stops
