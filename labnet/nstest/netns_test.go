@@ -312,6 +312,7 @@ type Env struct {
 	gen    int64
 	vms    map[string]*VM
 	Access *VM
+	Inet   *VM // a stand-in for the internet, behind the host's uplink0
 	client *http.Client
 	stop   func()
 	logs   *syncBuffer
@@ -350,8 +351,10 @@ func start(t *testing.T, opts options, groups ...groupSpec) *Env {
 		for _, vm := range e.vms {
 			vm.destroy()
 		}
-		if e.Access != nil {
-			e.Access.destroy()
+		for _, peer := range []*VM{e.Access, e.Inet} {
+			if peer != nil {
+				peer.destroy()
+			}
 		}
 		os.RemoveAll(dir)
 		if t.Failed() {
@@ -375,7 +378,8 @@ func start(t *testing.T, opts options, groups ...groupSpec) *Env {
 			e.vms[name] = vm
 		}
 	}
-	e.Access = e.newAccess()
+	e.Access = e.hostPeer("access", "br-lab-access", "172.30.0")
+	e.Inet = e.hostPeer("inet", "uplink0", "198.51.100") // TEST-NET-2: public as far as labnet knows
 	e.startLabnet()
 	if !opts.noPut {
 		if code := e.put(groups...); code != http.StatusOK {
@@ -386,14 +390,15 @@ func start(t *testing.T, opts options, groups ...groupSpec) *Env {
 	return e
 }
 
-// The Access stand-in: a namespace at 172.30.0.2 behind br-lab-access.
-func (e *Env) newAccess() *VM {
+// A namespace at <net>.2 behind a host interface at <net>.1: the Access
+// stand-in behind br-lab-access, and the internet behind uplink0.
+func (e *Env) hostPeer(name, hostIf, prefix string) *VM {
 	e.t.Helper()
 	ns, err := newNS()
 	if err != nil {
 		e.t.Fatal(err)
 	}
-	acc := &VM{Name: "access", Tap: "br-lab-access", IP: net.IPv4(172, 30, 0, 2).To4(), GW: net.IPv4(172, 30, 0, 1).To4(), ns: ns}
+	acc := &VM{Name: name, Tap: hostIf, IP: net.ParseIP(prefix + ".2").To4(), GW: net.ParseIP(prefix + ".1").To4(), ns: ns}
 	veth := &netlink.Veth{LinkAttrs: netlink.LinkAttrs{Name: acc.Tap}, PeerName: "eth0", PeerNamespace: netlink.NsFd(ns)}
 	if err := netlink.LinkAdd(veth); err != nil {
 		e.t.Fatal(err)

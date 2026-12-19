@@ -180,6 +180,10 @@ func (d *daemon) handle(p *port, buf []byte, n int, vlan bool) {
 		p.writeReply(a.Reply)
 		return
 	}
+	if a.DNS != nil || a.Proxy {
+		p.count(LabEgressDenied) // until the DNS forwarder and the proxy are wired in
+		return
+	}
 	a.Hdr.put(buf[:vnetHdrLen]) // the rebuilt header, never the guest's
 	if a.Routed {
 		copy(frame[6:12], gwMAC[:])

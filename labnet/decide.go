@@ -13,7 +13,34 @@ package labnet
 // may use another address in the group's /24, and only when the profile
 // allows spoofing, so ARP and MITM exercises stay inside the group.
 
+import "net/netip"
+
 const accessName = "labnet-access"
+
+// Addresses no lab traffic may reach off the lab, the V1 Gateway's
+// non_routable set: private, loopback, link-local, CGNAT, multicast and
+// reserved. The management network and campus fall inside it.
+var blockedRanges = []netip.Prefix{
+	netip.MustParsePrefix("0.0.0.0/8"),
+	netip.MustParsePrefix("10.0.0.0/8"),
+	netip.MustParsePrefix("100.64.0.0/10"),
+	netip.MustParsePrefix("127.0.0.0/8"),
+	netip.MustParsePrefix("169.254.0.0/16"),
+	netip.MustParsePrefix("172.16.0.0/12"),
+	netip.MustParsePrefix("192.168.0.0/16"),
+	netip.MustParsePrefix("224.0.0.0/4"),
+	netip.MustParsePrefix("240.0.0.0/4"),
+}
+
+func blocked(ip [4]byte) bool {
+	a := netip.AddrFrom4(ip)
+	for _, r := range blockedRanges {
+		if r.Contains(a) {
+			return true
+		}
+	}
+	return false
+}
 
 type Reason uint8
 
@@ -39,6 +66,15 @@ const (
 	CrossGroupDenied
 	LabEgressDenied
 	AccessDenied
+	QUICDenied
+	ExternalDNSDenied
+	ProxyBypassDenied
+	DomainDenied
+	NoServerName
+	PrivateAddress
+	UpstreamFailed
+	DNSDenied
+	OverLimit
 	RateLimited
 	TxError
 	Internal
@@ -48,39 +84,50 @@ const (
 // Stable names: they become counter labels and appear in the admin UI. The
 // ones that existed on the Gateway keep their old names.
 var reasonNames = [nReasons]string{
-	Forward:          "forward",
-	NoPolicy:         "no-policy",
-	UnknownPort:      "unknown-port",
-	Malformed:        "malformed",
-	Truncated:        "truncated",
-	NotIPv4:          "not-ipv4",
-	VLANTagged:       "vlan-tagged",
-	BadVnetHdr:       "bad-vnet-hdr",
-	SpoofMAC:         "spoof-mac",
-	SpoofIP:          "spoof-ip",
-	SpoofARP:         "spoof-arp",
-	Fragment:         "fragment",
-	IPOptions:        "ip-options",
-	DHCPIgnored:      "dhcp-ignored",
-	DHCPServerDenied: "dhcp-server-denied",
-	SameGroupDenied:  "same-group-denied",
-	UnknownDst:       "unknown-dst",
-	GatewayDenied:    "gateway-denied",
-	CrossGroupDenied: "cross-group-denied",
-	LabEgressDenied:  "lab-egress-denied",
-	AccessDenied:     "access-denied",
-	RateLimited:      "rate-limited",
-	TxError:          "tx-error",
-	Internal:         "internal",
+	Forward:           "forward",
+	NoPolicy:          "no-policy",
+	UnknownPort:       "unknown-port",
+	Malformed:         "malformed",
+	Truncated:         "truncated",
+	NotIPv4:           "not-ipv4",
+	VLANTagged:        "vlan-tagged",
+	BadVnetHdr:        "bad-vnet-hdr",
+	SpoofMAC:          "spoof-mac",
+	SpoofIP:           "spoof-ip",
+	SpoofARP:          "spoof-arp",
+	Fragment:          "fragment",
+	IPOptions:         "ip-options",
+	DHCPIgnored:       "dhcp-ignored",
+	DHCPServerDenied:  "dhcp-server-denied",
+	SameGroupDenied:   "same-group-denied",
+	UnknownDst:        "unknown-dst",
+	GatewayDenied:     "gateway-denied",
+	CrossGroupDenied:  "cross-group-denied",
+	LabEgressDenied:   "lab-egress-denied",
+	AccessDenied:      "access-denied",
+	QUICDenied:        "quic-denied",
+	ExternalDNSDenied: "external-dns-denied",
+	ProxyBypassDenied: "proxy-bypass-denied",
+	DomainDenied:      "domain-denied",
+	NoServerName:      "no-server-name",
+	PrivateAddress:    "private-address",
+	UpstreamFailed:    "upstream-failed",
+	DNSDenied:         "dns-denied",
+	OverLimit:         "over-limit",
+	RateLimited:       "rate-limited",
+	TxError:           "tx-error",
+	Internal:          "internal",
 }
 
 func (r Reason) String() string { return reasonNames[r] }
 
-// What to do with one frame. Exactly one of Drop, Reply, To, Flood or
-// ToAccess applies.
+// What to do with one frame. Exactly one of Drop, Reply, To, Flood,
+// ToAccess, DNS or Proxy applies.
 type Action struct {
 	Drop     Reason
 	Reply    []byte // a generated frame for the ingress port, without vnet header
+	DNS      []byte // a UDP datagram (header and payload) for the DNS forwarder
+	Proxy    bool   // the IPv4 packet goes to the egress proxy's TCP stack
 	To       *VM    // unicast to this VM's port
 	Flood    *Group // every other port of this group
 	ToAccess bool   // out of labnet-access
@@ -195,10 +242,7 @@ func routeFromVM(p *Policy, vm *VM, h ip4Hdr, out vnetHdr, segs int) Action {
 	}
 	switch {
 	case h.dst == g.Gateway:
-		if h.proto == protoICMP && segs == 1 && len(h.l4) >= 8 && h.l4[0] == 8 && h.l4[1] == 0 {
-			return Action{Reply: icmpEchoReply(vm.MAC, h), Cost: 1}
-		}
-		return drop(GatewayDenied)
+		return toGateway(vm, h, out, segs)
 	case h.dst == accessIP:
 		if toAccessOK(vm, h, segs) {
 			return Action{ToAccess: true, Routed: true, Hdr: out, Cost: segs}
@@ -213,7 +257,64 @@ func routeFromVM(p *Policy, vm *VM, h ip4Hdr, out vnetHdr, segs int) Action {
 		}
 		return drop(CrossGroupDenied)
 	}
-	return drop(LabEgressDenied) // stage 2: DNS and the egress proxy go here
+	return offLab(h, out, segs)
+}
+
+// The gateway answers ping and DNS (UDP to the forwarder, TCP through the
+// proxy's stack to the upstream). Nothing else listens there.
+func toGateway(vm *VM, h ip4Hdr, out vnetHdr, segs int) Action {
+	switch h.proto {
+	case protoICMP:
+		if segs == 1 && len(h.l4) >= 8 && h.l4[0] == 8 && h.l4[1] == 0 {
+			return Action{Reply: icmpEchoReply(vm.MAC, h), Cost: 1}
+		}
+	case protoUDP:
+		if _, dport, _, ok := parseUDP(h.l4); ok && dport == 53 && segs == 1 {
+			if int(be16(h.l4[4:])) != len(h.l4) {
+				return drop(Malformed)
+			}
+			return Action{DNS: h.l4, Cost: 1}
+		}
+	case protoTCP:
+		if _, dport, _, _, ok := parseTCP(h.l4); ok && dport == 53 {
+			return Action{Proxy: true, Hdr: out, Cost: segs}
+		}
+	}
+	return drop(GatewayDenied)
+}
+
+// Traffic leaving the lab, classified like the V1 Gateway's forward chain:
+// web traffic goes to the egress proxy, which dials the allowlisted name
+// itself; QUIC, outside resolvers and everything else are dropped.
+func offLab(h ip4Hdr, out vnetHdr, segs int) Action {
+	var dport uint16
+	switch h.proto {
+	case protoTCP:
+		_, p, _, _, ok := parseTCP(h.l4)
+		if !ok {
+			return drop(Malformed)
+		}
+		dport = p
+	case protoUDP:
+		_, p, _, ok := parseUDP(h.l4)
+		if !ok {
+			return drop(Malformed)
+		}
+		dport = p
+	}
+	tcp, udp := h.proto == protoTCP, h.proto == protoUDP
+	switch {
+	case udp && dport == 443:
+		return drop(QUICDenied)
+	case udp && dport == 53, tcp && (dport == 53 || dport == 853):
+		return drop(ExternalDNSDenied)
+	case tcp && (dport == 80 || dport == 443):
+		if blocked(h.dst) {
+			return drop(ProxyBypassDenied)
+		}
+		return Action{Proxy: true, Hdr: out, Cost: segs}
+	}
+	return drop(LabEgressDenied)
 }
 
 // A VM may only answer Access: TCP from one of its session ports with ACK set

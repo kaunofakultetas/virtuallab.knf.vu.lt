@@ -81,7 +81,9 @@ type decideCase struct {
 	flood    int64  // group id of a flood
 	toAccess bool
 	reply    bool
-	cost     int // 0 means not checked
+	dns      bool // to the DNS forwarder
+	proxy    bool // to the egress proxy's stack
+	cost     int  // 0 means not checked
 }
 
 func decideCases() []decideCase {
@@ -99,6 +101,8 @@ func decideCases() []decideCase {
 	binary.BigEndian.PutUint16(gsoZeroLen[16:], 0)
 	jumbo := ipFrame(macB, macA, ipA, ipB, ft.ProtoUDP, ft.UDP(1, 2, make([]byte, 1600)))
 	discover := ft.DHCP(dhcpDiscover, macA, zeroIP, zeroIP)
+	badUDPLen := ipFrame(gwMAC, macA, ipA, gw5, ft.ProtoUDP, ft.UDP(5353, 53, []byte("query")))
+	binary.BigEndian.PutUint16(badUDPLen[14+20+4:], 200)
 	dhcp := func(src [6]byte, payload []byte) []byte {
 		return ipFrame(ft.Broadcast, src, zeroIP, broadcastIP, ft.ProtoUDP, ft.UDP(68, 67, payload))
 	}
@@ -131,7 +135,36 @@ func decideCases() []decideCase {
 		{name: "peering is not transitive", from: "lnt-a", f: tcpFrame(gwMAC, macA, ipA, ipE, 1, 22, ft.SYN), want: CrossGroupDenied},
 		{name: "spoofed source to a peer", from: "lnt-e", f: tcpFrame(gwMAC, macE, ft.IP("10.200.7.99"), ipG, 1, 22, ft.SYN), want: SpoofIP},
 		{name: "peered gso", from: "lnt-a", hdr: ft.VnetHdr(vnetNeedsCsum, gsoTCPv4, 54, 1448, 34, 16), f: ipFrame(gwMAC, macA, ipA, ipG, ft.ProtoTCP, ft.TCP(40000, 22, ft.ACK, make([]byte, 3000))), to: "lnt-g", cost: 3},
-		{name: "internet", from: "lnt-a", f: tcpFrame(gwMAC, macA, ipA, ft.IP("8.8.8.8"), 1, 443, ft.SYN), want: LabEgressDenied},
+
+		// Own gateway: ping and DNS, nothing else.
+		{name: "dns udp to own gateway", from: "lnt-a", f: ipFrame(gwMAC, macA, ipA, gw5, ft.ProtoUDP, ft.UDP(5353, 53, []byte("query"))), dns: true, cost: 1},
+		{name: "dns tcp to own gateway", from: "lnt-a", f: tcpFrame(gwMAC, macA, ipA, gw5, 40000, 53, ft.SYN), proxy: true},
+		{name: "dns udp with a bad length", from: "lnt-a", f: badUDPLen, want: Malformed},
+		{name: "dns fragment to own gateway", from: "lnt-a", f: ft.Eth(gwMAC, macA, ft.EtherIPv4, ft.IPv4Opts(ipA, gw5, ft.ProtoUDP, nil, 0x2000, ft.UDP(5353, 53, nil))), want: Fragment},
+		{name: "dns spoofed source", from: "lnt-e", f: ipFrame(gwMAC, macE, ft.IP("10.200.7.99"), gw7, ft.ProtoUDP, ft.UDP(5353, 53, nil)), want: SpoofIP},
+		{name: "tcp 80 to own gateway", from: "lnt-a", f: tcpFrame(gwMAC, macA, ipA, gw5, 40000, 80, ft.SYN), want: GatewayDenied},
+		{name: "ntp to own gateway", from: "lnt-a", f: ipFrame(gwMAC, macA, ipA, gw5, ft.ProtoUDP, ft.UDP(5000, 123, nil)), want: GatewayDenied},
+		{name: "dns to another group's gateway", from: "lnt-a", f: ipFrame(gwMAC, macA, ipA, ft.IP("10.200.6.1"), ft.ProtoUDP, ft.UDP(5353, 53, nil)), want: CrossGroupDenied},
+
+		// Off the lab, in the V1 Gateway's order.
+		{name: "https out", from: "lnt-a", f: tcpFrame(gwMAC, macA, ipA, ft.IP("8.8.8.8"), 40000, 443, ft.SYN), proxy: true, cost: 1},
+		{name: "http out", from: "lnt-a", f: tcpFrame(gwMAC, macA, ipA, ft.IP("93.184.215.14"), 40000, 80, ft.ACK), proxy: true},
+		{name: "https out gso", from: "lnt-a", hdr: ft.VnetHdr(vnetNeedsCsum, gsoTCPv4, 54, 1448, 34, 16), f: ipFrame(gwMAC, macA, ipA, ft.IP("8.8.8.8"), ft.ProtoTCP, ft.TCP(40000, 443, ft.ACK, make([]byte, 3000))), proxy: true, cost: 3},
+		{name: "https spoofed source", from: "lnt-e", f: tcpFrame(gwMAC, macE, ft.IP("10.200.7.99"), ft.IP("8.8.8.8"), 1, 443, ft.SYN), want: SpoofIP},
+		{name: "https fragment", from: "lnt-a", f: ft.Eth(gwMAC, macA, ft.EtherIPv4, ft.IPv4Opts(ipA, ft.IP("8.8.8.8"), ft.ProtoTCP, nil, 0x2000, ft.TCP(1, 443, ft.SYN, nil))), want: Fragment},
+		{name: "quic", from: "lnt-a", f: ipFrame(gwMAC, macA, ipA, ft.IP("8.8.8.8"), ft.ProtoUDP, ft.UDP(5000, 443, nil)), want: QUICDenied},
+		{name: "outside resolver udp", from: "lnt-a", f: ipFrame(gwMAC, macA, ipA, ft.IP("8.8.8.8"), ft.ProtoUDP, ft.UDP(5000, 53, nil)), want: ExternalDNSDenied},
+		{name: "outside resolver tcp", from: "lnt-a", f: tcpFrame(gwMAC, macA, ipA, ft.IP("8.8.8.8"), 1, 53, ft.SYN), want: ExternalDNSDenied},
+		{name: "dns over tls", from: "lnt-a", f: tcpFrame(gwMAC, macA, ipA, ft.IP("1.1.1.1"), 1, 853, ft.SYN), want: ExternalDNSDenied},
+		{name: "https to campus", from: "lnt-a", f: tcpFrame(gwMAC, macA, ipA, ft.IP("172.16.0.1"), 1, 443, ft.SYN), want: ProxyBypassDenied},
+		{name: "https to management", from: "lnt-a", f: tcpFrame(gwMAC, macA, ipA, ft.IP("10.10.10.1"), 1, 443, ft.SYN), want: ProxyBypassDenied},
+		{name: "http to loopback", from: "lnt-a", f: tcpFrame(gwMAC, macA, ipA, ft.IP("127.0.0.1"), 1, 80, ft.SYN), want: ProxyBypassDenied},
+		{name: "http to metadata", from: "lnt-a", f: tcpFrame(gwMAC, macA, ipA, ft.IP("169.254.169.254"), 1, 80, ft.SYN), want: ProxyBypassDenied},
+		{name: "ssh out", from: "lnt-a", f: tcpFrame(gwMAC, macA, ipA, ft.IP("8.8.8.8"), 1, 22, ft.SYN), want: LabEgressDenied},
+		{name: "ssh to management", from: "lnt-a", f: tcpFrame(gwMAC, macA, ipA, ft.IP("10.10.10.1"), 1, 22, ft.SYN), want: LabEgressDenied},
+		{name: "ntp out", from: "lnt-a", f: ipFrame(gwMAC, macA, ipA, ft.IP("8.8.8.8"), ft.ProtoUDP, ft.UDP(123, 123, nil)), want: LabEgressDenied},
+		{name: "ping out", from: "lnt-a", f: ipFrame(gwMAC, macA, ipA, ft.IP("8.8.8.8"), ft.ProtoICMP, ft.ICMPEcho(8, 1, 1, nil)), want: LabEgressDenied},
+		{name: "truncated tcp out", from: "lnt-a", f: ipFrame(gwMAC, macA, ipA, ft.IP("8.8.8.8"), ft.ProtoTCP, make([]byte, 10)), want: Malformed},
 
 		// Spoofing, profile spoofing off.
 		{name: "spoofed source mac", from: "lnt-a", f: tcpFrame(macB, macB, ipB, ipA, 1, 2, ft.SYN), want: SpoofMAC},
@@ -250,6 +283,14 @@ func TestDecide(t *testing.T) {
 				if a.Reply == nil {
 					t.Fatalf("got %+v, want a reply", a)
 				}
+			case c.dns:
+				if a.DNS == nil || a.Proxy || a.To != nil {
+					t.Fatalf("got %+v, want DNS", a)
+				}
+			case c.proxy:
+				if !a.Proxy || a.DNS != nil || a.To != nil {
+					t.Fatalf("got %+v, want proxy", a)
+				}
 			default:
 				t.Fatal("case checks nothing")
 			}
@@ -314,9 +355,23 @@ func FuzzDecide(f *testing.F) {
 			from = accessName
 		}
 		a := decide(p, from, hdr, frame)
-		forwards := a.To != nil || a.Flood != nil || a.ToAccess
+		forwards := a.To != nil || a.Flood != nil || a.ToAccess || a.DNS != nil || a.Proxy
 		if forwards && !fromAccess && !bytes.Equal(frame[6:12], macA[:]) {
 			t.Fatalf("forwarded a frame with source %x from lnt-a", frame[6:12])
+		}
+		if a.DNS != nil || a.Proxy {
+			// Only ever the VM's own address, to its own gateway's port 53
+			// or to web ports off the lab.
+			h, ok := parseIPv4(frame, true)
+			if !ok || h.src != ipA {
+				t.Fatalf("DNS/proxy action for a frame not from a's address: %+v", a)
+			}
+			dport := be16(h.l4[2:])
+			toGW := h.dst == gw5 && dport == 53
+			web := h.proto == protoTCP && (dport == 80 || dport == 443) && !blocked(h.dst) && h.dst[0] != 10
+			if a.DNS != nil && !(toGW && h.proto == protoUDP) || a.Proxy && !(toGW && h.proto == protoTCP || web) {
+				t.Fatalf("DNS/proxy action for %v:%d proto %d", h.dst, dport, h.proto)
+			}
 		}
 		if src := p.ByTap["lnt-a"].Group; !fromAccess && a.To != nil && a.To.Group != src && !src.Peers[a.To.Group.ID] {
 			t.Fatalf("forwarded from group %d to unpeered group %d", src.ID, a.To.Group.ID)
