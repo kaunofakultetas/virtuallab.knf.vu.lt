@@ -6,6 +6,8 @@
 #
 #   ./labnet/spike/scratch-vm.sh up      create and boot labnet-s0
 #   ./labnet/spike/scratch-vm.sh ssh     shell, or `ssh <command>` with stdin passed through
+#   ./labnet/spike/scratch-vm.sh incus   set Incus up like V2: project "lab", restricted
+#                                        backend certificate, test image (after up)
 #   ./labnet/spike/scratch-vm.sh down    destroy the VM and every volume
 #
 # Getting the spike in:  tar -c labnet | ./labnet/spike/scratch-vm.sh ssh 'tar -x'
@@ -98,6 +100,50 @@ cmd_ssh() {
         "debian@$ip" "$@"
 }
 
+# Incus as the V2 host runs it, for the backend's live tests: the HTTPS API,
+# a restricted project "lab" and a client certificate that may only use it.
+# restricted.networks.access names no real network, so a NIC with a parent
+# or network (macvlan, bridged, physical...) is refused while p2p, which has
+# neither, is allowed. The certificates land in $STATE/incus.
+cmd_incus() {
+    "$0" ssh 'sudo bash -s' <<'EOF'
+set -Eeuo pipefail
+# Every incus command gets </dev/null: several read YAML from a non-tty stdin,
+# which here is the rest of this script. Each step is skipped if done.
+incus storage show default >/dev/null 2>&1 || incus admin init --preseed <<'PRESEED'
+config:
+  core.https_address: ":8443"
+storage_pools:
+- name: default
+  driver: zfs
+  config:
+    source: /dev/vdb
+PRESEED
+if ! incus project show lab >/dev/null 2>&1 </dev/null; then
+    incus project create lab </dev/null \
+        -c restricted=true -c restricted.devices.nic=allow -c restricted.networks.access=none \
+        -c features.images=true -c features.profiles=true -c features.storage.volumes=true
+    incus profile device add default root disk path=/ pool=default size=8GiB --project lab </dev/null
+fi
+cd /root
+if [ ! -f client.crt ]; then
+    openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:secp384r1 -nodes -days 3650 \
+        -subj /CN=virtuallab-backend -addext extendedKeyUsage=clientAuth \
+        -keyout client.key -out client.crt 2>/dev/null
+    incus config trust add-certificate client.crt --restricted --projects lab --name backend </dev/null
+fi
+incus image show t-alpine --project lab >/dev/null 2>&1 </dev/null ||
+    incus image copy images:alpine/edge local: --vm --alias t-alpine --target-project lab </dev/null
+EOF
+    mkdir -p "$STATE/incus"
+    "$0" ssh 'sudo cat /root/client.crt' >"$STATE/incus/client.crt"
+    "$0" ssh 'sudo cat /root/client.key' >"$STATE/incus/client.key"
+    "$0" ssh 'sudo cat /var/lib/incus/server.crt' >"$STATE/incus/server.crt"
+    chmod 600 "$STATE/incus/client.key"
+    echo "INCUS_URL=https://$(vm_ip):8443"
+    echo "INCUS_CERT_DIR=$STATE/incus"
+}
+
 cmd_down() {
     virsh destroy "$NAME" 2>/dev/null || true
     virsh undefine "$NAME" --nvram --remove-all-storage 2>/dev/null || true
@@ -109,6 +155,7 @@ cmd_down() {
 case "${1:-}" in
     up) cmd_up ;;
     ssh) shift; cmd_ssh "$@" ;;
+    incus) cmd_incus ;;
     down) cmd_down ;;
-    *) sed -n '3,13p' "$0" >&2; exit 2 ;;
+    *) sed -n '3,15p' "$0" >&2; exit 2 ;;
 esac
