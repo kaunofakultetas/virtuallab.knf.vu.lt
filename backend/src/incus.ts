@@ -16,12 +16,14 @@
 //  or bridged NIC. (The lab project refuses every NIC with a
 //  parent anyway; labnet closes any other tap to the host.)
 //
-//    IncusClient.fromEnv — INCUS_URL + INCUS_CERT_DIR
-//    info / listImages / createVm / setState / getState / deleteVm
+//    incus()               — the shared client (INCUS_URL + INCUS_CERT_DIR)
+//    info / listImages / listInstances / createVm / setState / getState / deleteVm
+//    vmConfig              — a template + image + password to instance config
 //
 //  Used by:
-//    - test/incus.test.ts, test/incus.live.test.ts
-//    - (stage 3b) provisioning, status sync, templates
+//    - controllers/instances.controller.ts — the VM lifecycle
+//    - routes/templates.route.ts — image validation
+//    - utils/metrics-poller.ts — incus_* gauges
 // -----------------------------------------------------------
 
 import { X509Certificate } from "node:crypto";
@@ -50,6 +52,21 @@ export type IncusImage = {
     properties: Record<string, string>;
     size: number;
     created_at: string;
+};
+
+// One instance with its state, as GET /1.0/instances?recursion=2 returns it.
+// Without incus-agent in the guest, Incus still fills cpu/memory/disk from
+// QEMU and the pool; network stays empty.
+export type IncusInstance = {
+    name: string;
+    status: string;
+    config: Record<string, string>;
+    state: {
+        status: string;
+        cpu?: { usage: number }; // nanoseconds
+        memory?: { usage: number; total: number };
+        disk?: Record<string, { usage: number }>;
+    } | null;
 };
 
 export type IncusState = {
@@ -155,6 +172,12 @@ export class IncusClient {
         return this.request("GET", "/1.0");
     }
 
+    // Only lab VMs: names the backend gave them (lab-<base36 id>).
+    async listInstances(): Promise<IncusInstance[]> {
+        const all = await this.request<IncusInstance[]>("GET", "/1.0/instances?recursion=2");
+        return all.filter((i) => NAME.test(i.name));
+    }
+
     async listImages(): Promise<IncusImage[]> {
         const all = await this.request<(IncusImage & { type: string })[]>("GET", "/1.0/images?recursion=1");
         return all.filter((i) => i.type === "virtual-machine");
@@ -182,8 +205,16 @@ export class IncusClient {
         }, 600_000);
     }
 
+    // Idempotent: starting a running VM or stopping a stopped one succeeds
+    // (Incus refuses both; the session route starts on every connect).
     async setState(name: string, action: "start" | "stop" | "restart", force = false): Promise<void> {
-        await this.request("PUT", `/1.0/instances/${encodeURIComponent(name)}/state`, { action, timeout: 30, force });
+        try {
+            await this.request("PUT", `/1.0/instances/${encodeURIComponent(name)}/state`, { action, timeout: 30, force });
+        } catch (err) {
+            const already = action === "start" ? /already running/i : action === "stop" ? /already stopped|not running/i : null;
+            if (err instanceof IncusError && already?.test(err.message)) return;
+            throw err;
+        }
     }
 
     getState(name: string): Promise<IncusState> {
@@ -205,4 +236,41 @@ export class IncusClient {
             throw err;
         }
     }
+}
+
+let shared: IncusClient | undefined;
+
+// The backend's one client, built on first use so that importing a module
+// never needs INCUS_* (tests replace IncusClient.fromEnv).
+export function incus(): IncusClient {
+    shared ??= IncusClient.fromEnv();
+    return shared;
+}
+
+// Instance config for a VM: the template's size, the image's firmware, and
+// a cloud-init user "user" with the VM's own password. Images saved from
+// Proxmox carry properties.firmware=legacy-bios: they boot SeaBIOS (CSM),
+// which Incus only allows with Secure Boot off. No network-config: cloud-init
+// falls back to DHCP on the only NIC, and labnet answers it.
+export function vmConfig(
+    template: { cpu: number; memory_mib: number },
+    image: Pick<IncusImage, "properties">,
+    password: string,
+): Record<string, string> {
+    const config: Record<string, string> = {
+        "limits.cpu": String(template.cpu),
+        "limits.memory": `${template.memory_mib}MiB`,
+        // JSON is valid YAML, so the password needs no quoting rules.
+        "cloud-init.user-data": "#cloud-config\n" + JSON.stringify({
+            user: "user",
+            password,
+            chpasswd: { expire: false },
+            ssh_pwauth: true,
+        }),
+    };
+    if (image.properties?.firmware === "legacy-bios") {
+        config["security.csm"] = "true";
+        config["security.secureboot"] = "false";
+    }
+    return config;
 }

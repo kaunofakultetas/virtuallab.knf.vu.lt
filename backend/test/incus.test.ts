@@ -15,7 +15,7 @@ import { createServer, Server } from "node:https";
 import { AddressInfo } from "node:net";
 import path from "node:path";
 import test from "node:test";
-import { IncusClient, IncusError } from "../src/incus";
+import { IncusClient, IncusError, vmConfig } from "../src/incus";
 
 const fixture = (f: string) => fs.readFileSync(path.join(__dirname, "fixtures", f), "utf-8");
 const cert = fixture("incus-test.crt"), key = fixture("incus-test.key");
@@ -165,4 +165,51 @@ test("listImages keeps VM images only", async () => {
         await c.close();
         f.server.close();
     }
+});
+
+test("listInstances keeps the backend's VMs", async () => {
+    const f = await fakeIncus(() => sync([
+        { name: "lab-8d", status: "Running", config: {}, state: { status: "Running" } },
+        { name: "someone-else", status: "Running", config: {}, state: null },
+    ]));
+    const c = f.client();
+    try {
+        assert.deepEqual((await c.listInstances()).map((i) => i.name), ["lab-8d"]);
+        assert.equal(f.seen[0].url.searchParams.get("recursion"), "2");
+    } finally {
+        await c.close();
+        f.server.close();
+    }
+});
+
+test("start and stop are idempotent; other refusals are not", async () => {
+    const f = await fakeIncus((r) => {
+        const action = r.body?.action;
+        if (r.url.pathname.endsWith("/lab-1/state")) return error(400, `The instance is already ${action === "start" ? "running" : "stopped"}`);
+        return error(400, "Instance is busy running a migrate operation");
+    });
+    const c = f.client();
+    try {
+        await c.setState("lab-1", "start");
+        await c.setState("lab-1", "stop", true);
+        await assert.rejects(c.setState("lab-2", "start"), /busy/);
+    } finally {
+        await c.close();
+        f.server.close();
+    }
+});
+
+test("vmConfig: size from the template, firmware from the image, a cloud-init password", () => {
+    const legacy = vmConfig({ cpu: 4, memory_mib: 8192 }, { properties: { firmware: "legacy-bios" } }, 'p"w\\n#x');
+    assert.equal(legacy["limits.cpu"], "4");
+    assert.equal(legacy["limits.memory"], "8192MiB");
+    assert.equal(legacy["security.csm"], "true");
+    assert.equal(legacy["security.secureboot"], "false");
+    const [header, body] = legacy["cloud-init.user-data"].split("\n");
+    assert.equal(header, "#cloud-config");
+    assert.deepEqual(JSON.parse(body), { user: "user", password: 'p"w\\n#x', chpasswd: { expire: false }, ssh_pwauth: true });
+
+    const uefi = vmConfig({ cpu: 2, memory_mib: 4096 }, { properties: {} }, "x");
+    assert.equal(uefi["security.csm"], undefined);
+    assert.equal(uefi["security.secureboot"], undefined);
 });

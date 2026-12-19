@@ -17,7 +17,7 @@ import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
-import { IncusClient, IncusError } from "../src/incus";
+import { IncusClient, IncusError, vmConfig } from "../src/incus";
 
 const skip = process.env.INCUS_URL ? false : "INCUS_URL is not set";
 
@@ -29,9 +29,20 @@ test("a VM's whole life on a real Incus", { skip, timeout: 600_000 }, async () =
         assert.equal((await c.info()).auth, "trusted");
         assert.ok((await c.listImages()).some((i) => i.aliases.some((a) => a.name === "t-alpine")), "t-alpine is listed");
 
-        await c.createVm({ ...vm, config: { "limits.cpu": "1", "limits.memory": "512MiB", "security.secureboot": "false" } });
+        const config = { ...vmConfig({ cpu: 1, memory_mib: 512 }, { properties: {} }, "s3cret-pw"), "security.secureboot": "false" };
+        await c.createVm({ ...vm, config });
         await c.setState(vm.name, "start");
+        await c.setState(vm.name, "start"); // already running: a no-op
         assert.equal((await c.getState(vm.name)).status, "Running");
+
+        const listed = (await c.listInstances()).find((i) => i.name === vm.name);
+        assert.equal(listed?.status, "Running");
+        assert.equal(listed?.config["limits.memory"], "512MiB");
+        assert.match(listed?.config["cloud-init.user-data"] ?? "", /s3cret-pw/);
+        // What the incus_* gauges can rely on without an agent in the guest.
+        console.log("live state fields:", JSON.stringify({
+            cpu: listed?.state?.cpu, memory: listed?.state?.memory, disk: listed?.state?.disk,
+        }));
         // A VM's state has no network section without incus-agent in the
         // guest; the running NIC is in the instance's volatile config.
         const raw = (c as unknown as { request: (m: string, p: string) => Promise<any> }).request.bind(c);
@@ -41,6 +52,7 @@ test("a VM's whole life on a real Incus", { skip, timeout: 600_000 }, async () =
 
         await c.setState(vm.name, "restart", true);
         await c.setState(vm.name, "stop", true);
+        await c.setState(vm.name, "stop", true); // already stopped: a no-op
         assert.equal((await c.getState(vm.name)).status, "Stopped");
     } finally {
         await c.deleteVm(vm.name);
