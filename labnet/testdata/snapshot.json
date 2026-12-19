@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "generation": 4711,
+  "groups": [
+    {
+      "id": 12,
+      "slot": 5,
+      "allow_same_group": true,
+      "allow_spoofing": false,
+      "vms": [
+        {
+          "id": 301,
+          "tap": "lnt-k3j9x0q2ab1",
+          "mac": "10:66:6a:00:01:2d",
+          "ipv4": "10.200.5.25",
+          "session_ports": [22]
+        }
+      ]
+    }
+  ]
+}
