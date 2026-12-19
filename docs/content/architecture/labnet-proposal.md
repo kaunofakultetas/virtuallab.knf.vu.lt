@@ -392,15 +392,23 @@ Students reach their VMs in the browser without Guacamole:
 - **Desktops** (Windows, Kali's GUI): the VM's own screen, over SPICE through
   the Incus console API, the way Proxmox shows a VM's screen with noVNC. It
   needs no network path, no RDP server and no stored credentials: the student
-  logs in at the VM's own login screen. Several tabs can show the same screen.
+  logs in at the VM's own login screen. One tab shows the screen at a time:
+  opening it in a second tab takes it over, and the first offers to
+  reconnect (found in stage 3c; SPICE keeps one viewer).
   The backend proxies the console websocket with its restricted Incus
   certificate after checking that the student owns the VM; the browser never
-  talks to Incus.
-- **SSH templates:** an xterm.js terminal over real SSH. A small bridge opens
-  the SSH connection through `labnet-access`, so sessions are ordinary logins
-  and several can run at once.
-- **Linux fallback:** the serial console (`ttyS0`), also through the Incus
-  API, for when a guest's network is broken.
+  talks to Incus. Incus accepts a console's websockets only from the
+  certificate that opened it, so this is enforced by Incus as well.
+- **SSH templates:** an xterm.js terminal over real SSH. A small bridge, its
+  own container `ssh-bridge`, opens the SSH connection through
+  `labnet-access` with the VM's own login, so sessions are ordinary logins
+  and several can run at once. It is kept out of the backend because the SSH
+  server it talks to is the student's. The endpoint asks the backend
+  (`/instances/ssh-auth`) before handing it a socket.
+- **Fallback:** the serial console (`ttyS0`), also through the Incus
+  API, for when a guest's network is broken. It needs a login on the serial
+  port in the image (Alpine has one; the Kali template does not yet, see
+  [Stage 3c results](#stage-3c-results)).
 - **Web templates:** `vm-web-proxy`, unchanged.
 
 Incus `exec` is not offered to students: it starts a shell without logging in,
@@ -765,7 +773,7 @@ current one keeps running until the switch.
 | **0. Prove the unknowns** (done 2026-12-19: go, see [Stage 0 results](#stage-0-results)) | A throwaway Debian + Incus VM. A 100-line spike that forwards frames between two VM taps with `AF_PACKET`, measured with `iperf`. Export one Kali and one Windows template and boot them with `legacy-bios`. Check cloud-init on both, and one e1000 template | Every stage 0 belief has an answer, and throughput is known. Go or no-go | A scratch VM |
 | **1. `labnet` switch** (done 2026-12-19) | CI workflow. Port table, within-group switching, ARP, DHCP, the Access path, the policy API with its saved snapshot, per-tap rate limits. Namespace test suite | The suite passes for same-group, cross-group, spoofing and Access rows | Laptop and CI only |
 | **2. `labnet` egress** (done 2026-12-19) | DNS, the egress proxy, peering, drop counters, the per-port decision log, fuzzing | The suite covers every row of the isolation table | Laptop and CI only |
-| **3. Backend** (3a done 2026-12-19: Incus client, migrations, policy push. 3b done 2026-12-19: VMs on Incus, V1 network and Proxmox deleted, see [Stage 3b results](#stage-3b-results)) | Incus client in place of the Proxmox client. MAC and address allocation. Snapshot push. Schema changes. Template form lists Incus images. Per-VM traffic view in the admin UI. Delete the mode switch. The stage 3 items from [Improvements bundled with V2](#improvements-bundled-with-v2) | Backend tests pass against a local Incus | The repository |
+| **3. Backend** (3a done 2026-12-19: Incus client, migrations, policy push. 3b done 2026-12-19: VMs on Incus, V1 network and Proxmox deleted, see [Stage 3b results](#stage-3b-results). 3c done 2026-12-19: browser sessions, Guacamole deleted, the stage 3 UI, see [Stage 3c results](#stage-3c-results)) | Incus client in place of the Proxmox client. MAC and address allocation. Snapshot push. Schema changes. Template form lists Incus images. Per-VM traffic view in the admin UI. Delete the mode switch. The stage 3 items from [Improvements bundled with V2](#improvements-bundled-with-v2) | Backend tests pass against a local Incus | The repository |
 | **4. Installer** | `install.sh`, the single Compose stack with `labnet` and `vm-web-proxy`, `import-template.sh`, `backup.sh` with its nightly timer, restore | A fresh VM goes from nothing to a student opening a remote desktop with one command | A scratch VM |
 | **5. Development host** | Rebuild `172.16.0.34` with the installer. Import all templates. Run the isolation matrix on real VMs. Soak with real use | A week without a network incident. Every template passes its test | Development |
 | **6. Production cutover** | Prepare Windows templates on the current host and export all templates. Run `install.sh` on a **new Hyper-V VM**. Import templates, restore the Postgres dump, run the isolation matrix. Point DNS at the new VM | The matrix passes and one real class has run | A new production VM |
@@ -787,13 +795,13 @@ same code, so they are done on the same branch.
 
 | Improvement | Today | In V2 | Stage |
 | --- | --- | --- | --- |
-| **Browser sessions** | Guacamole, with `max-connections-per-user` set to 1 on every connection (`backend/src/guacamole/api.ts:507`), so a second tab is refused | The VM's own console over SPICE through the Incus API for desktops; an xterm.js terminal over real SSH, bridged by the backend through `labnet-access`, for SSH templates; the serial console as a no-network fallback for Linux; `vm-web-proxy` unchanged for web templates. Guacamole is removed. See [Sessions](#sessions) | 3 |
-| **Random VM passwords** | Every VM's login is `user` with the owner's user ID as the password | A random password per VM, stored with the instance and shown to the owner with a copy button on the instance page. Generated, set through cloud-init and served to the owner in 3b; the copy button is 3c | 3 |
+| **Browser sessions** | Guacamole, with `max-connections-per-user` set to 1 on every connection (`backend/src/guacamole/api.ts:507`), so a second tab is refused | The VM's own console over SPICE through the Incus API for desktops; an xterm.js terminal over real SSH, bridged by the backend through `labnet-access`, for SSH templates; the serial console as a no-network fallback for Linux; `vm-web-proxy` unchanged for web templates. Guacamole is removed. See [Sessions](#sessions). Done in 3c | 3 |
+| **Random VM passwords** | Every VM's login is `user` with the owner's user ID as the password | A random password per VM, stored with the instance and shown to the owner with a copy button on the instance page. Generated, set through cloud-init and served to the owner in 3b; the copy button came in 3c | 3 |
 | **CI** | No workflows. Tests run only when someone remembers | A workflow on every push: backend tests and type-check, frontend lint and build, `labnet` unit tests, fuzz seeds and the namespace suite | 1 |
-| **Frontend tests** | None | A few end-to-end checks: log in, create a VM, open a session, copy the password, admin edits a profile | 3 |
+| **Frontend tests** | None | A few end-to-end checks: log in, create a VM, open a session, copy the password, admin edits a profile. Done in 3c (`vite/e2e`, Playwright, opt-in: they need the whole lab running) | 3 |
 | **Scheduled backups** | Postgres is dumped only during a deploy | `scripts/backup.sh` runs nightly from a systemd timer and keeps the last 14 days on the host. Nothing is copied off the host | 4 |
 | **Migrations** | Idempotent `ALTER` statements appended to `schema.sql` | Numbered SQL files and a small runner that records what has been applied. `schema.sql` becomes migration 1 (done in 3a) | 3 |
-| **Wedged remote desktop** | xrdp on Kali clones intermittently rejects the handshake until the guest is rebooted. Cause unknown | The console does not use xrdp, so the session keeps working. A "reboot" action on the instance page | 3 |
+| **Wedged remote desktop** | xrdp on Kali clones intermittently rejects the handshake until the guest is rebooted. Cause unknown | The console does not use xrdp, so the session keeps working. A "reboot" action on the instance page. Done (the screen in 3c, reboot in 3b) | 3 |
 | **Smaller instance routes** | `instances.route.ts` is 1,164 lines mixing routing, caching and provisioning | Provisioning moves to its own module when it is rewritten for Incus. The route file only routes | 3 |
 
 Local-only backups protect against a bad deploy or a mistake, not against
@@ -868,6 +876,40 @@ the backend's own lifecycle code:
 - **Ordering:** a create commits the instance's row before its VM exists, so
   the status sync can remove any lab VM that has no row (a failed create's
   leftover) without racing a create in progress.
+
+## Stage 3c results
+
+Checked on 2026-12-19 in the scratch VM, with the backend, the ssh-bridge,
+`labnet` and a Caddy with the endpoint's routes (`labnet/spike/e2e.Caddyfile`)
+all running there, and the Kali template imported:
+
+- **The end-to-end checks pass** (`vite/e2e`, Playwright in the VM):
+  - a student logs in and creates a VM from an SSH template;
+  - Connect opens an SSH terminal logged in as `user`, and a command runs;
+  - the screen view draws the VM's display, and the serial console attaches;
+  - the copied password is the VM's;
+  - an admin opens the VM's traffic and edits a profile.
+
+  A run takes about 40 seconds, the VM's boot included. They passed three
+  times in a row after the fixes below.
+- **The screen** shows Kali's graphical login at 1280×800 through SPICE, with
+  no RDP and no network path. A second tab takes the screen over (above).
+- **The serial console** reaches Alpine's `login:`. Kali has no login on
+  its serial port, so its serial console stays blank: the template needs
+  `serial-getty@ttyS0` enabled when it is prepared (stage 4,
+  `import-template.sh`).
+- **Fixed during the run:**
+  - **Long operations.** Incus 6.0 answers a `/wait` that runs out with the
+    error "context deadline exceeded" instead of the running operation, so
+    any operation longer than 30 seconds failed. A 6 GB image's first create
+    takes longer. The client now waits again.
+  - **ssh-auth through `forward_auth`.** Caddy copies the browser's
+    `Upgrade: websocket` onto its check, and Node routes every upgrade
+    request to the console handler, which answered 404. Other paths now go to
+    the app as plain requests.
+  - **A VM that is still booting.** Connect opens the terminal as the VM
+    starts. The bridge now waits up to a minute for the SSH server, saying
+    so, instead of failing at once. Reconnect reopens the same view.
 
 ## Open questions
 
