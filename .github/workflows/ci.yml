@@ -28,6 +28,9 @@ jobs:
       # user namespaces, which Ubuntu 24.04 restricts through AppArmor.
       - run: sudo apt-get install -y --no-install-recommends nftables
       - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      # gVisor builds with plain Go only from its generated "go" branch, which
+      # has pseudo-versions; a tagged or @latest version is master and fails.
+      - run: grep -qE '^\s*gvisor\.dev/gvisor v0\.0\.0-[0-9]{14}-[0-9a-f]{12}$' go.mod
       - run: go vet ./...
       - run: go test -race ./...
         env:
