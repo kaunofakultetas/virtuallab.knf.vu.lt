@@ -15,8 +15,8 @@ out of production docs builds.
 :::
 
 **In one paragraph:** the Hyper-V VM that runs Proxmox today runs plain Debian
-instead. Student VMs are managed by Incus. The application, Guacamole and a new
-Go daemon, `labnet`, run directly on that host. `labnet` is the lab network:
+instead. Student VMs are managed by Incus. The application and a new Go
+daemon, `labnet`, run directly on that host. `labnet` is the lab network:
 every student VM's network card is a tap device that only `labnet` reads and
 writes, and all policy lives in its memory. There are no VLANs, no bridges, no
 infrastructure guests and nothing to reconcile. A fresh host is set up by one
@@ -133,8 +133,11 @@ flowchart TB
   including traffic to VMs in its own group.
 - **There are no VLANs, bridges, trunks or tag pools.** A "port" is a tap
   interface.
-- **Guacamole is a normal container** in the Compose stack. It reaches VMs
-  through one interface, `labnet-access`, that `labnet` owns and polices.
+- **Browser sessions no longer need Guacamole.** Desktops use the VM's own
+  console (SPICE through the Incus API); SSH templates get a web terminal over
+  real SSH. See [Sessions](#sessions). Session traffic that does need the
+  network reaches VMs through one interface, `labnet-access`, that `labnet`
+  owns and polices.
 - **Egress leaves from the host's own address.** No guest is bridged onto the
   campus segment, so Hyper-V MAC spoofing is no longer needed. Nested
   virtualization still is.
@@ -164,9 +167,9 @@ This split is why reconciliation goes away.
 | Configuration | Set when | Changes afterwards? |
 | --- | --- | --- |
 | A VM's tap name, MAC and address | The VM is created | Never |
-| `labnet-access`, its route, its three nftables rules and the tap guard | The host is installed | Never |
+| `labnet-access` and its route (created by `labnet`), `host-guard.nft` and the `unreachable` fallback route | The host is installed | Never |
 | Groups and VM-to-group membership | Rows in Postgres | Yes: pushed to `labnet` |
-| `allow_same_group`, allowlists, peerings, session ports | Rows in Postgres | Yes: pushed to `labnet` |
+| `allow_same_group`, `allow_spoofing`, allowlists, peerings, session ports | Rows in Postgres | Yes: pushed to `labnet` |
 
 Everything in the bottom two rows lives only in `labnet`'s memory.
 
@@ -204,17 +207,39 @@ table. A tap that is not in the table is ignored, so that VM has no network.
 `incus restart` deletes and recreates a tap with the same name but a new
 ifindex, so `labnet` watches for links appearing and re-attaches. A reboot
 inside the guest only takes the link down for a few seconds, which `labnet`
-waits out. A
-frame whose source MAC or IP does not match its port is dropped. That replaces
-the per-VM IP filter, MAC filter and IPv6 ND/RA settings: anything that is not
-IPv4 or ARP is dropped.
+waits out.
+
+A tap is used only if it really is a TAP that is in no bridge, so a snapshot
+can never make `labnet` attach to a host interface. Before `labnet` reads a
+tap it installs a tc filter that drops everything at the tap's ingress: the
+host kernel never processes a frame from a VM, and `labnet`, which sees frames
+before tc, is unaffected. The filter stays on the tap while `labnet` restarts.
+
+A frame whose source MAC does not match its port is always dropped, and so is
+anything that is not IPv4 or ARP (802.1Q-tagged frames included, which
+`AF_PACKET` sees untagged; `labnet` reads the tag from `PACKET_AUXDATA`). The
+source IP rule depends on the profile flag `allow_spoofing`:
+
+- **Off (the default):** a VM may only use its own address, in IP and in ARP.
+- **On:** frames switched *within the group* may use any host address of the
+  group's /24 (never `.0`, `.1` or `.255`). ARP poisoning and man-in-the-middle
+  exercises work inside the group. Anything `labnet` answers or routes (the
+  gateway, DHCP, Access, and in stage 2 peering and egress) still needs the VM's
+  exact address, so a spoofed address never leaves the group and can never take
+  over another VM's Access session.
+
+That replaces the per-VM IP filter, MAC filter and IPv6 ND/RA settings.
 
 ### Within a group
 
-If the group's profile has `allow_same_group`, `labnet` behaves as a learning
-switch across that group's ports, broadcasts included, so a "build a network and
+If the group's profile has `allow_same_group`, `labnet` switches frames
+across that group's ports, broadcasts included, so a "build a network and
 attack it" profile still sees one LAN. If not, frames between the group's VMs
 are dropped. Frames are only ever forwarded to ports in the same group.
+
+There is no MAC learning. Every MAC is in the snapshot and source MACs are
+enforced, so the forwarding table is static, keyed by (group, MAC). Unknown
+unicast is dropped, not flooded.
 
 ### Gateway services
 
@@ -224,7 +249,9 @@ answers for the group's gateway address (`10.200.<slot>.1`):
 - **ARP** for the gateway address.
 - **DHCP** with a fixed lease per VM. The address is assigned when the VM is
   created, so the backend knows it before the VM boots and no longer waits for
-  the guest agent to report it. Any DHCP server reply sent *by* a VM is dropped.
+  the guest agent to report it. The lease is chosen by the port a request
+  arrives on, never by the packet; requests for another client's MAC or through
+  a relay are ignored. Any DHCP server reply sent *by* a VM is dropped.
 - **DNS**, forwarded to the upstream resolver. Queries to any other resolver are
   dropped.
 - **ICMP** to the gateway address, for diagnostics and path-MTU discovery.
@@ -261,35 +288,44 @@ infrastructure or campus ranges are dropped. Lab traffic is never forwarded at
 the IP layer: the only traffic that leaves is connections `labnet` opened
 itself.
 
-### Access (Guacamole)
+### Access
 
-`labnet` creates one host interface, `labnet-access`, and the host routes
-`10.200.0.0/16` through it. Guacamole and `vm-web-proxy` sit on their own Docker
-network, `lab-access`. Three static nftables rules, written once at install,
-allow only that network to forward into `labnet-access`, drop everything else,
-and masquerade to one Access address.
+`labnet` creates one host interface, `labnet-access`: a TAP that disappears with
+the process, together with its address and route. The host side holds the
+Access address `10.200.255.2/30` and routes `10.200.0.0/16` through `labnet`'s
+router address `10.200.255.1`. Slot 255 is reserved for it, so no group can use
+`10.200.255.0/24`. The clients that need the network, `vm-web-proxy` and the
+SSH terminal bridge, sit on their own Docker network, `lab-access`, created
+with the bridge name `br-lab-access`.
 
-Inside `labnet`, traffic from the Access address may reach a VM only on that
-VM's session ports, plus ICMP. Replies are allowed. A VM can never open a
-connection to Access.
+Inside `labnet`, Access may reach a VM only on that VM's session ports, plus
+ICMP echo. From a VM, `labnet` passes only TCP *from* a session port with ACK
+set, and echo replies: a bare SYN is dropped, so a VM cannot even start a
+connection to Access, whatever source port it picks.
 
-Docker turns on kernel forwarding for its own networks. That does not expose
-the lab, as long as the host kernel never accepts a frame from a tap. Taps have
-no IPv4 address or route. Stage 0 found that they do get an IPv6 link-local
-address, and a guest could ping the host through it. So the installer adds one
-more static rule pair, which drops everything arriving from `lnt-*` interfaces
-at `prerouting` and at ARP `input`. `AF_PACKET` sees frames before netfilter,
-so `labnet` is unaffected; stage 0 forwarded through the guard. The only kernel
-path into the lab is `labnet-access`.
+`labnet` is stateless, so that rule alone cannot stop a stray ACK. The host's
+conntrack is what makes "a VM can never open a connection to Access" true.
+`labnet/host-guard.nft` is loaded once by the installer and never changes:
 
-The backend's Guacamole client does not change. It still creates connections to
-a VM address and port through the REST API.
+- from `labnet-access`, the host accepts only `ct direction reply`,
+  established; nothing reaches a host socket or a Docker-published port;
+- only `br-lab-access` may send into `labnet-access`, and the host itself never
+  opens a connection into it;
+- lab addresses never leave through any other interface, and an `unreachable`
+  route for `10.200.0.0/16` keeps it that way while `labnet` is stopped;
+- traffic into the lab is masqueraded to the Access address;
+- everything arriving from `lnt-*` is dropped at `prerouting` and ARP `input`,
+  as a second layer behind `labnet`'s per-tap tc drop. Stage 0 showed why the
+  tap must be closed explicitly: taps get an IPv6 link-local address that a
+  guest could ping.
+
+The namespace test suite loads this exact file and checks each of these.
 
 ### Web UI proxy
 
 Templates with the `web` connection type keep working the same way.
-`vm-web-proxy` keeps its Caddyfile and moves onto the `lab-access` network next
-to Guacamole. `labnet` admits it on the template's web port, which is that
+`vm-web-proxy` keeps its Caddyfile and moves onto the `lab-access` network.
+`labnet` admits it on the template's web port, which is that
 template's session port, exactly as the per-VM firewall does today. The
 endpoint's upstream becomes `vm-web-proxy:9443` on a Docker network. The
 backend reads the VM's address from the database instead of asking the guest
@@ -297,6 +333,27 @@ agent.
 
 The proxy trusts the `X-Target-Host` header, so port 9443 is never published on
 the host, and only the endpoint shares a Docker network with it.
+
+### Sessions
+
+Students reach their VMs in the browser without Guacamole:
+
+- **Desktops** (Windows, Kali's GUI): the VM's own screen, over SPICE through
+  the Incus console API, the way Proxmox shows a VM's screen with noVNC. It
+  needs no network path, no RDP server and no stored credentials: the student
+  logs in at the VM's own login screen. Several tabs can show the same screen.
+  The backend proxies the console websocket with its restricted Incus
+  certificate after checking that the student owns the VM; the browser never
+  talks to Incus.
+- **SSH templates:** an xterm.js terminal over real SSH. A small bridge opens
+  the SSH connection through `labnet-access`, so sessions are ordinary logins
+  and several can run at once.
+- **Linux fallback:** the serial console (`ttyS0`), also through the Incus
+  API, for when a guest's network is broken.
+- **Web templates:** `vm-web-proxy`, unchanged.
+
+Incus `exec` is not offered to students: it starts a shell without logging in,
+which would defeat privilege-escalation exercises.
 
 ### Stateless forwarding
 
@@ -309,8 +366,9 @@ which `labnet` terminates itself, are cut.
 ### Rate limits
 
 Each tap has a packet-rate cap, so one VM flooding its group cannot consume the
-CPU that forwards everyone else's traffic. Incus limits each VM's CPU and disk
-I/O for the same reason.
+CPU that forwards everyone else's traffic. A GSO super-frame is charged per
+segment and a flood per copy. Incus limits each VM's CPU and disk I/O for the
+same reason.
 
 ### Seeing what happened
 
@@ -343,21 +401,25 @@ sequenceDiagram
 
     API->>DB: Commit the change (VM created, peering edited, ...)
     API->>DB: Read the full policy snapshot
-    API->>LN: PUT /policy (snapshot + revision)
-    LN->>LN: Validate, then swap the table atomically
+    API->>LN: PUT /policy (snapshot with its generation)
+    LN->>LN: Validate, save, then swap the table atomically
     LN-->>API: 200, revision now live
-    Note over LN: On start: load the saved snapshot,<br/>then GET the current one from the backend
+    Note over LN: On start: load the saved snapshot.<br/>The backend pushes when GET /status<br/>shows a revision it does not expect
 ```
 
-- **Full snapshot, never a diff.** It is small (hundreds of VMs at most), and a
-  full snapshot cannot apply out of order. Revisions are still the SHA-256 of
-  the document, so the UI can show what is live.
+- **Full snapshot, never a diff.** It is small (hundreds of VMs at most). Each
+  carries a `generation`, a Postgres sequence value read in the same
+  transaction, and `labnet` refuses one older than what is live (409), so two
+  racing pushes cannot leave the older one live. The revision is the SHA-256
+  of the document, so the UI can show what is live.
 - **Fail closed.** A snapshot that fails validation is rejected and the previous
   one stays live. With no snapshot at all, `labnet` forwards nothing.
-- **Saved to disk.** Every accepted snapshot is written to a local file. On
-  start `labnet` loads that file first, then fetches the current snapshot from
-  the backend. A restart while the backend is down does not leave the lab dark,
-  and a restart cannot lose a change.
+- **Saved to disk.** Every accepted snapshot is written to a local file (temp
+  file, fsync, rename) before it goes live. On start `labnet` loads that file;
+  it never fetches anything. The backend pushes on its own start and whenever
+  `GET /status` shows a revision it does not expect. A restart while the
+  backend is down does not leave the lab dark, and a restart cannot lose a
+  change.
 - **Local only.** The policy API listens on a Unix socket shared with the
   backend container. It is not reachable from the network.
 
@@ -380,10 +442,10 @@ stays true. Only the enforcement point changes.
 | Another VM in the same group | Per `allow_same_group` | Per-VM `.fw` | Within-group switch |
 | Another group, unpeered | Dropped | Gateway forward chain | Peering check |
 | Another group's gateway address | Dropped | Per-interface input rules | Only its own gateway exists |
-| The host, management or campus | Dropped | Gateway nftables | Drop rule. Taps have no kernel route |
+| The host, management or campus | Dropped | Gateway nftables | Drop rule, plus the per-tap tc drop and `host-guard.nft` |
 | Spoofed source address | Dropped | Per-VM IP filter | Port table |
 | Answering DHCP | Dropped | Per-VM `.fw` | DHCP reply drop |
-| Opening a connection into Access | Dropped | Per-VM `.fw` | Access rules |
+| Opening a connection into Access | Dropped | Per-VM `.fw` | Access rules (no bare SYN), and the host's conntrack guard |
 
 ## Initial setup
 
@@ -406,8 +468,8 @@ runs the preflight.
 | Incus | `incus admin init --preseed`: `core.https_address` on loopback, a ZFS pool on the pool disk with `storage.images_volume` on it, a `restricted=true` `lab` project with `restricted.devices.nic=allow`, the `lab` and `legacy-bios` profiles, no managed network. Every p2p NIC sets `mtu=1500` |
 | Backend credentials | Creates a TLS client certificate restricted to the `lab` project and adds it to the Incus trust store |
 | Secrets | Generates `.env` with random secrets if it does not exist |
-| Access wiring | Writes the three static nftables rules for `lab-access`, and the guard that drops everything from `lnt-*` taps at `prerouting` and ARP `input` |
-| Stack | `docker compose up -d`: endpoint, backend, postgres, guacamole, `labnet` and the rest |
+| Host guard | Loads `labnet/host-guard.nft` and adds the `unreachable 10.200.0.0/16` fallback route. Sets `arp_ignore=1` and `arp_announce=2` |
+| Stack | `docker compose up -d`: endpoint, backend, postgres, `vm-web-proxy`, `labnet` and the rest |
 | First admin | Creates the admin account and prints its password once |
 | Verify | Calls the readiness endpoint and prints the result |
 
@@ -428,7 +490,7 @@ What disappears from today's setup:
 | Five SSH principals, forced commands, `install-forced-commands.sh` | Not needed |
 | Datacenter firewall, node rules, dead-man's switch | Not needed |
 | Three Proxmox API tokens with privilege separation | One restricted Incus certificate, created by the installer |
-| Guacamole installed by hand into LXC 200 | A service in the Compose stack |
+| Guacamole installed by hand into LXC 200 | Not needed: sessions use the VM console and a web SSH terminal |
 | About 40 `.env` values, many of them addresses and key paths | Domain and secrets, generated |
 | Flip to `active`, then Gateway, trunk and Access applies in order | Not needed: `labnet` loads policy on start |
 
@@ -437,13 +499,13 @@ Three smaller pieces complete the picture:
 - **Templates:** `scripts/import-template.sh disk.qcow2 <name> [--legacy-bios]`
   wraps the metadata and `incus image import`. The admin UI's template form
   lists Incus images to pick from instead of asking for a typed ID.
-- **Backup and restore:** `scripts/backup.sh` writes a Postgres dump,
-  Guacamole's data and `incus image export` for each template to one
+- **Backup and restore:** `scripts/backup.sh` writes a Postgres dump and
+  `incus image export` for each template to one
   directory. `install.sh --restore <dir>` rebuilds a host from it. Disaster
   recovery becomes "install Debian, run one command".
 - **Readiness** shrinks to four checks: Incus reachable and the pool is
-  copy-on-write, `labnet` is running the current revision, Guacamole is
-  reachable, and DNS and TLS for the domain work.
+  copy-on-write, `labnet` is running the current revision, `host-guard.nft` is
+  loaded, and DNS and TLS for the domain work.
 
 A development host is the same command with a different domain. `labnet`'s own
 tests need no host at all (see [Security](#security)).
@@ -487,8 +549,8 @@ Steps:
 4. **Schema.** `templates.proxmox_id` becomes an Incus image alias plus a
    firmware flag. `nic_model` is dropped.
 5. **Test each template:** it boots, gets its address from `labnet`, the
-   cloud-init user and password apply where used, and RDP or SSH works through
-   Guacamole.
+   cloud-init user and password apply where used, and its console, SSH
+   terminal or web UI works.
 
 If random VM passwords are extended to Windows, the Windows build images also
 need cloudbase-init with `NoCloudConfigDriveService` and `UserDataPlugin`.
@@ -501,7 +563,7 @@ need cloudbase-init with `NoCloudConfigDriveService` and `UserDataPlugin`.
 | `infra/access/`, `infra/gateway/`, `infra/opentofu/` | `network_groups` lifecycle and the subnet slot | `backend/src/proxmox/` becomes a much smaller Incus client |
 | `scripts/setup-proxmox-host-network.sh`, `install-forced-commands.sh`, `manage-lxc-workload.sh` | `runUpdateThisStack.sh`, the Compose stack, Fluent Bit, the exit proxy | New `install.sh`, `scripts/import-template.sh`, `scripts/backup.sh` |
 | `settings.network.mode` and the `legacy` and `dry-run` paths | Prometheus metrics, with the same drop-counter names | `network_groups` drops `vlan_tag` and `vnet_name`. `instances` gains `mac` and `ipv4` |
-| The production-rebuild runbook | Template build guides | Guacamole and `vm-web-proxy` move into `docker-compose.yml` |
+| The production-rebuild runbook, Guacamole and `backend/src/guacamole/` | Template build guides | `vm-web-proxy` moves into `docker-compose.yml`. New console and SSH-terminal session routes |
 
 ## Failure modes
 
@@ -525,16 +587,26 @@ attack networks, and it now runs on the host itself. That is the main risk of
 this proposal. Mitigations:
 
 - **Memory safety.** Go rules out the memory-corruption bugs that make packet
-  parsers dangerous. What remains is logic bugs, which tests can target.
-- **The isolation matrix becomes a test suite.** The production-rebuild
-  isolation checks become an integration test: one network namespace per
-  simulated VM, joined to `labnet` by veth pairs, asserting every row of the
-  table above. Inside `unshare -rn` it needs no root and no hypervisor, so it
-  runs on a laptop and in CI.
+  parsers dangerous. What remains is logic bugs, which tests can target, and
+  panics, which are recovered per frame: a bad frame costs that frame, never
+  the process.
+- **The isolation matrix is a test suite** (`labnet/nstest/`). The test binary
+  re-runs itself in a user and network namespace that plays the host, with
+  `host-guard.nft` loaded. Each VM is a namespace behind a veth named like an
+  Incus tap, and Access is a namespace behind `br-lab-access`. Every blocked
+  row also asserts the drop counter for its reason. It needs no root and no
+  hypervisor, so it runs on a laptop and in CI.
 - **One decision function.** All forwarding goes through one pure function
-  `(port, frame, policy) → action`, unit-tested on its own.
-- **Fuzzing.** Go's built-in fuzzer runs on the frame, DHCP and ClientHello
-  parsers.
+  `decide(policy, port, vnet header, frame) → action`, with a table test per
+  single-frame row and a fuzz target that checks it never panics and never
+  forwards a frame whose source MAC is not the port's.
+- **The virtio header is rebuilt, never copied.** A guest chooses the header's
+  GSO and checksum fields, and a kernel that segments or checksums with bad
+  values is a known crash path (CVE-2024-43897). `labnet` accepts only no GSO
+  or TCPv4 GSO, checks the offsets against its own parse, enforces a minimum
+  segment size, and writes a header it built itself.
+- **Fuzzing.** Go's built-in fuzzer runs on `decide`, and in stage 2 on the
+  ClientHello and DNS parsers.
 - **Least privilege.** `labnet` holds only `NET_ADMIN` and `NET_RAW`. The
   backend talks to Incus with a certificate restricted to the `lab` project,
   not through the Incus socket, which would be root on the host. The project
@@ -544,14 +616,17 @@ this proposal. Mitigations:
   uplink, so a compromised backend could put a VM on the campus network next to
   `labnet`. Incus has no setting that allows only p2p NICs. See
   [Open questions](#open-questions).
-- **Small dependency set.** gVisor `netstack`, `insomniacslk/dhcp`, `miekg/dns`
-  and the Prometheus client. Everything else is the standard library.
-- **No kernel path.** Taps have no IPv4 address and no route, and Debian's
-  default `rp_filter=2` drops IPv4 from an interface without an address. Taps
-  do get an IPv6 link-local address, which a guest could ping in stage 0. That
-  default is not something to rely on, so a static nftables guard drops
-  everything from `lnt-*` at `prerouting` and at ARP `input`. With the guard in
-  place, a VM reaches only `labnet`.
+- **Small dependency set.** `vishvananda/netlink` (tc, links, addresses) in
+  stage 1; gVisor `netstack`, `miekg/dns` and the Prometheus client in stage 2.
+  DHCP is written by hand: a pool-less server keyed by port is about 150 lines,
+  and the rules above leave nothing a general library would add. Tests also use
+  `vishvananda/netns` and an independent DHCP client, `insomniacslk/dhcp`.
+- **No kernel path.** Each tap has a tc drop at its ingress, installed by
+  `labnet` before it reads the tap, and `host-guard.nft` drops everything from
+  `lnt-*` again. Either alone keeps the host kernel from processing a VM's
+  frames; the test suite checks both, and each without the other. Stage 0 is
+  why: taps get an IPv6 link-local address that a guest could ping, and no
+  sysctl default is something to rely on.
 
 ## Performance
 
@@ -586,12 +661,12 @@ current one keeps running until the switch.
 | Stage | Work | Done when | Touches |
 | --- | --- | --- | --- |
 | **0. Prove the unknowns** (done 2026-12-19: go, see [Stage 0 results](#stage-0-results)) | A throwaway Debian + Incus VM. A 100-line spike that forwards frames between two VM taps with `AF_PACKET`, measured with `iperf`. Export one Kali and one Windows template and boot them with `legacy-bios`. Check cloud-init on both, and one e1000 template | Every stage 0 belief has an answer, and throughput is known. Go or no-go | A scratch VM |
-| **1. `labnet` switch** | CI workflow. Port table, within-group switching, ARP, DHCP, the Access path, the policy API with its saved snapshot, per-tap rate limits. Namespace test suite | The suite passes for same-group, cross-group, spoofing and Access rows | Laptop and CI only |
+| **1. `labnet` switch** (done 2026-12-19) | CI workflow. Port table, within-group switching, ARP, DHCP, the Access path, the policy API with its saved snapshot, per-tap rate limits. Namespace test suite | The suite passes for same-group, cross-group, spoofing and Access rows | Laptop and CI only |
 | **2. `labnet` egress** | DNS, the egress proxy, peering, drop counters, the per-port decision log, fuzzing | The suite covers every row of the isolation table | Laptop and CI only |
 | **3. Backend** | Incus client in place of the Proxmox client. MAC and address allocation. Snapshot push. Schema changes. Template form lists Incus images. Per-VM traffic view in the admin UI. Delete the mode switch. The stage 3 items from [Improvements bundled with V2](#improvements-bundled-with-v2) | Backend tests pass against a local Incus | The repository |
-| **4. Installer** | `install.sh`, the single Compose stack with Guacamole and `labnet`, `import-template.sh`, `backup.sh` with its nightly timer, restore | A fresh VM goes from nothing to a student opening a remote desktop with one command | A scratch VM |
+| **4. Installer** | `install.sh`, the single Compose stack with `labnet` and `vm-web-proxy`, `import-template.sh`, `backup.sh` with its nightly timer, restore | A fresh VM goes from nothing to a student opening a remote desktop with one command | A scratch VM |
 | **5. Development host** | Rebuild `172.16.0.34` with the installer. Import all templates. Run the isolation matrix on real VMs. Soak with real use | A week without a network incident. Every template passes its test | Development |
-| **6. Production cutover** | Prepare Windows templates on the current host and export all templates. Run `install.sh` on a **new Hyper-V VM**. Import templates, restore the Postgres dump and Guacamole data, run the isolation matrix. Point DNS at the new VM | The matrix passes and one real class has run | A new production VM |
+| **6. Production cutover** | Prepare Windows templates on the current host and export all templates. Run `install.sh` on a **new Hyper-V VM**. Import templates, restore the Postgres dump, run the isolation matrix. Point DNS at the new VM | The matrix passes and one real class has run | A new production VM |
 | **7. Delete** | Remove the old network code, `infra/access`, `infra/gateway`, `infra/opentofu`, the old scripts and runbook. Rewrite the architecture pages | The diff is mostly deletions | The repository |
 
 Stages 1 and 2 need nothing from stage 0 except the go decision, so `labnet`
@@ -610,12 +685,13 @@ same code, so they are done on the same branch.
 
 | Improvement | Today | In V2 | Stage |
 | --- | --- | --- | --- |
-| **Random VM passwords** | Every VM's login is `user` with the owner's user ID as the password | A random password per VM, stored with the instance, passed to Guacamole for the session, and shown to the owner with a copy button on the instance page | 3 |
+| **Browser sessions** | Guacamole, with `max-connections-per-user` set to 1 on every connection (`backend/src/guacamole/api.ts:507`), so a second tab is refused | The VM's own console over SPICE through the Incus API for desktops; an xterm.js terminal over real SSH, bridged by the backend through `labnet-access`, for SSH templates; the serial console as a no-network fallback for Linux; `vm-web-proxy` unchanged for web templates. Guacamole is removed. See [Sessions](#sessions) | 3 |
+| **Random VM passwords** | Every VM's login is `user` with the owner's user ID as the password | A random password per VM, stored with the instance and shown to the owner with a copy button on the instance page | 3 |
 | **CI** | No workflows. Tests run only when someone remembers | A workflow on every push: backend tests and type-check, frontend lint and build, `labnet` unit tests, fuzz seeds and the namespace suite | 1 |
 | **Frontend tests** | None | A few end-to-end checks: log in, create a VM, open a session, copy the password, admin edits a profile | 3 |
 | **Scheduled backups** | Postgres is dumped only during a deploy | `scripts/backup.sh` runs nightly from a systemd timer and keeps the last 14 days on the host. Nothing is copied off the host | 4 |
 | **Migrations** | Idempotent `ALTER` statements appended to `schema.sql` | Numbered SQL files and a small runner that records what has been applied. `schema.sql` becomes migration 1 | 3 |
-| **Wedged remote desktop** | xrdp on Kali clones intermittently rejects the handshake until the guest is rebooted. Cause unknown | A health probe that completes an RDP handshake, not just a port check, and marks the instance. A "reboot and retry" action in the UI when a session fails | 3 |
+| **Wedged remote desktop** | xrdp on Kali clones intermittently rejects the handshake until the guest is rebooted. Cause unknown | The console does not use xrdp, so the session keeps working. A "reboot" action on the instance page | 3 |
 | **Smaller instance routes** | `instances.route.ts` is 1,164 lines mixing routing, caching and provisioning | Provisioning moves to its own module when it is rewritten for Incus. The route file only routes | 3 |
 
 Local-only backups protect against a bad deploy or a mistake, not against
