@@ -2,16 +2,15 @@
 slug: /architecture/labnet-proposal
 title: "Proposal: one host, one network daemon"
 sidebar_position: 5
-draft: true
 description: Replace Proxmox, its three infrastructure guests, per-group VLANs and the reconciliation machinery with one Debian host running Incus, one Compose stack and one Go daemon that is the lab network.
 ---
 
 # Proposal: one host, one network daemon
 
-:::caution Status: proposal, nothing implemented
-This page describes a change under review. Everything on the other architecture
-pages is still how the system works today. It is marked `draft`, so it is left
-out of production docs builds.
+:::caution Status: being built on the V2 branch
+Production still runs the system the other architecture pages describe (V1).
+This design is implemented stage by stage on the `V2` branch; see
+[Stages](#stages) for what is done.
 :::
 
 **In one paragraph:** the Hyper-V VM that runs Proxmox today runs plain Debian
@@ -545,18 +544,23 @@ runs the preflight.
 | --- | --- |
 | Preflight | Checks `/dev/kvm` (nested virtualization), RAM, that the pool disk is empty, DNS for the domain |
 | Packages | Installs Docker, Incus and `genisoimage` from the Debian repositories. Incus needs `genisoimage` for cloud-init seeds, and nothing else pulls it in |
-| Incus | `incus admin init --preseed`: `core.https_address` on loopback, a ZFS pool on the pool disk with `storage.images_volume` on it, a `restricted=true` `lab` project with `restricted.devices.nic=allow` and `restricted.networks.access=none` (see [Security](#security)), no managed network. The backend builds every device itself (root disk, the p2p NIC with `mtu=1500`, the cloud-init seed disk) and sets boot firmware per VM from the image's `firmware` property |
+| Incus | `incus admin init --preseed`: `core.https_address` on `10.10.13.1:8443`, the dummy interface `lab-api` that only the stack's exit container may reach (`deploy/host.nft`), a ZFS pool on the pool disk with `storage.images_volume` on it, a `restricted=true` `lab` project with `restricted.devices.nic=allow` and `restricted.networks.access=none` (see [Security](#security)), no managed network. The backend builds every device itself (root disk, the p2p NIC with `mtu=1500`, the cloud-init seed disk) and sets boot firmware per VM from the image's `firmware` property |
 | Backend credentials | Creates a TLS client certificate restricted to the `lab` project and adds it to the Incus trust store |
 | Secrets | Generates `.env` with random secrets if it does not exist |
-| Host guard | Loads `labnet/host-guard.nft` and adds the `unreachable 10.200.0.0/16` fallback route. Sets `arp_ignore=1` and `arp_announce=2` |
-| Stack | `docker compose up -d`: endpoint, backend, postgres, `vm-web-proxy`, `labnet` and the rest |
+| Host guard | `virtual-lab-guard.service`, at boot before Docker, Incus and `labnet`: loads `labnet/host-guard.nft` and `deploy/host.nft`, adds the `unreachable 10.200.0.0/16` fallback route and the `lab-api` address. Sets `arp_ignore=1` and `arp_announce=2` |
+| `labnet` | Built in Docker (no Go on the host), installed as `labnet.service`, started before Incus |
+| Stack | `docker compose up -d`: endpoint, backend, postgres, `ssh-bridge`, the web proxy and the exit |
 | First admin | Creates the admin account and prints its password once |
 | Verify | Calls the readiness endpoint and prints the result |
 
-`labnet` runs as a Compose service with host networking and the `NET_ADMIN` and
+`labnet` runs as a systemd service, as root with only the `NET_ADMIN` and
 `NET_RAW` capabilities. It creates `labnet-access` and its route itself on
-start. That keeps one deployment mechanism: `runUpdateThisStack.sh` updates
-`labnet` the same way as every other service.
+start. This was going to be a Compose service, to keep one deployment
+mechanism; stage 4 found three reasons against: `labnet` writes `/proc/sys`,
+which Docker mounts read-only; it must be forwarding before Incus restarts a
+VM at boot, which systemd ordering gives directly; and it owns host
+interfaces. `runUpdateThisStack.sh` still updates it: it rebuilds the binary
+and restarts the service only when the binary changed.
 
 What disappears from today's setup:
 
@@ -774,7 +778,7 @@ current one keeps running until the switch.
 | **1. `labnet` switch** (done 2026-12-19) | CI workflow. Port table, within-group switching, ARP, DHCP, the Access path, the policy API with its saved snapshot, per-tap rate limits. Namespace test suite | The suite passes for same-group, cross-group, spoofing and Access rows | Laptop and CI only |
 | **2. `labnet` egress** (done 2026-12-19) | DNS, the egress proxy, peering, drop counters, the per-port decision log, fuzzing | The suite covers every row of the isolation table | Laptop and CI only |
 | **3. Backend** (3a done 2026-12-19: Incus client, migrations, policy push. 3b done 2026-12-19: VMs on Incus, V1 network and Proxmox deleted, see [Stage 3b results](#stage-3b-results). 3c done 2026-12-19: browser sessions, Guacamole deleted, the stage 3 UI, see [Stage 3c results](#stage-3c-results)) | Incus client in place of the Proxmox client. MAC and address allocation. Snapshot push. Schema changes. Template form lists Incus images. Per-VM traffic view in the admin UI. Delete the mode switch. The stage 3 items from [Improvements bundled with V2](#improvements-bundled-with-v2) | Backend tests pass against a local Incus | The repository |
-| **4. Installer** | `install.sh`, the single Compose stack with `labnet` and `vm-web-proxy`, `import-template.sh`, `backup.sh` with its nightly timer, restore | A fresh VM goes from nothing to a student opening a remote desktop with one command | A scratch VM |
+| **4. Installer** (done 2026-12-20, see [Stage 4 results](#stage-4-results)) | `install.sh`, the single Compose stack with `labnet` and `vm-web-proxy`, `import-template.sh`, `backup.sh` with its nightly timer, restore | A fresh VM goes from nothing to a student opening a remote desktop with one command | A scratch VM |
 | **5. Development host** | Rebuild `172.16.0.34` with the installer. Import all templates. Run the isolation matrix on real VMs. Soak with real use | A week without a network incident. Every template passes its test | Development |
 | **6. Production cutover** | Prepare Windows templates on the current host and export all templates. Run `install.sh` on a **new Hyper-V VM**. Import templates, restore the Postgres dump, run the isolation matrix. Point DNS at the new VM | The matrix passes and one real class has run | A new production VM |
 | **7. Delete** | Remove the old runbook and rewrite the architecture pages. (The old network code, `infra/access`, `infra/gateway`, `infra/opentofu` and the old host scripts already went in stage 3b) | The diff is mostly deletions | The repository |
@@ -911,7 +915,59 @@ all running there, and the Kali template imported:
     starts. The bridge now waits up to a minute for the SSH server, saying
     so, instead of failing at once. Reconnect reopens the same view.
 
+## Stage 4 results
+
+Checked on 2026-12-19/20 in bare scratch VMs (Debian 13 from its cloud image,
+nothing else installed), with the Kali and OpenVAS templates from
+`v2-templates`:
+
+- **One command.** `install.sh --domain lab.test --pool-disk /dev/vdb --admin <id>`
+  took the VM from nothing to a running lab, with all four readiness checks
+  passing. A second run changed nothing and restarted nothing.
+  `import-template.sh` imported both templates, with checksums verified.
+- **The lab through the real endpoint.** The Playwright checks passed through
+  Caddy with SSH going via the ssh-bridge over `lab-access`, the production
+  layout. Kali's serial console now shows a login (cloud-init enables
+  `serial-getty@ttyS0`). A web template's page came through `:8888`.
+- **Isolation.**
+  - The ssh-bridge reaches a VM's SSH port, but not the internet, the host's
+    ports or the Incus API.
+  - Another Docker bridge cannot reach the Incus API, which listens only on
+    `10.10.13.1`.
+  - A stand-in campus neighbour reaches only the published ports.
+- **Reboot.** With a Kali VM running, the order at boot was the guard (4.4 s),
+  then `labnet` (6.1 s), then Incus (7.8 s). The VM came back with its policy
+  and its SSH port reachable.
+- **Backup and restore.** A backup took 42 seconds the first time and
+  exported no image the second; an image no day lists was pruned.
+  `install.sh --restore` on a second fresh VM brought back the admin's
+  password, the templates and the image, and a new VM built.
+- **Fixed after an independent review**, each reproduced first where it could
+  be:
+  - Docker 26 (Debian 13) leaves the FORWARD policy at ACCEPT when
+    forwarding is already on at its start, which it is after every reboot. A
+    campus neighbour routing the stack's subnet here then reached the exit
+    container, and through it the Incus API. `deploy/host.nft` now drops new
+    connections into that network that Docker did not publish.
+  - A `labnet` restart removed `/run/labnet`, which left the backend's bind
+    mount stale, so policy pushes would silently stop. The directory is now
+    kept.
+  - Smaller ones: an interrupted image export counted as done; a failed
+    restore could not be resumed; the `labnet` readiness check could not
+    fail; a regenerated certificate was never trusted; a rerun after a deploy
+    rebuilt the images as `:local`.
+  - The docs build failed on links to this page, which was marked `draft`.
+    CI now builds the docs.
+
 ## Open questions
+
+- **One origin for every VM's web UI.** Every web template is served at
+  `https://<domain>:8888`, and the target VM is the `webTargetMachine` cookie,
+  which page scripts can set. A student's page that an admin opens can
+  therefore point the admin's session at another student's VM and read its
+  UI. This predates V2 (found in the stage 4 review). The fix is an origin
+  per VM, for example `<instance>.vm.<domain>` with a wildcard certificate,
+  which needs DNS. Until then, admins should not open students' web UIs.
 
 - **How to close the macvlan gap.** Closed in stage 3a by
   `restricted.networks.access=none` on the `lab` project, plus `labnet` closing
