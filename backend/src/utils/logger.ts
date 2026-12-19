@@ -5,7 +5,8 @@
 //  by environment: pretty-print everywhere except
 //  production, plus a Loki push target whenever
 //  LOGGING_LOKI_URL is set (basic auth from LOGGING_LOKI_*,
-//  a custom push endpoint when the URL carries a path).
+//  a custom push endpoint when the URL carries a path,
+//  labelled with LOG_ENVIRONMENT or else NODE_ENV).
 //  Authorization headers and password fields are redacted
 //  before anything leaves the process.
 //
@@ -39,7 +40,9 @@ if (lokiBaseUrl) {
         },
         labels: {
             service: "virtual-proxmox-lab-backend",
-            environment: process.env.NODE_ENV ?? "development",
+            // Every deployed host runs NODE_ENV=production, so a host names
+            // itself here (e.g. dev-v2) to be told apart in Grafana.
+            environment: process.env.LOG_ENVIRONMENT || process.env.NODE_ENV || "development",
         },
     };
 

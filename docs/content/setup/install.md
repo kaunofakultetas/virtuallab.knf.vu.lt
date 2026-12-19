@@ -64,6 +64,25 @@ preflight and, on an installed host, the readiness checks:
 `/proc/sys`, needs `/dev/net/tun` and the host's network, and must be
 forwarding before Incus restarts any VM at boot.
 
+## Logs
+
+The backend logs to Loki when `.env` names one, and the `logging` Compose
+profile ships the endpoint's access log through Fluent Bit. To turn both on,
+put the Loki CA certificate at `certs/logs.knf.vu.lt.crt`, add to `.env`:
+
+```bash
+LOGGING_LOKI_URL=https://logs.knf.vu.lt
+LOGGING_LOKI_USER=...
+LOGGING_LOKI_PASS=...
+CADDY_LOKI_USER=...
+CADDY_LOKI_PASS=...
+LOG_ENVIRONMENT=dev-v2        # the label in Grafana; hosts all run NODE_ENV=production
+COMPOSE_PROFILES=logging
+```
+
+and run `sudo ./install.sh` again. Without them, logs stay in the containers
+(`docker compose logs`).
+
 ## Templates
 
 A template's `image` names an Incus image alias. Import a disk saved with
