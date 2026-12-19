@@ -81,25 +81,31 @@ export default function LabProfiles() {
         severity: "success" | "error";
     } | null>(null);
 
+    // The mount load starts from the initial fetching/error state, so only
+    // later reloads need to reset them first. State is only set in promise
+    // callbacks, so the mount effect never sets it synchronously.
+    const loadData = () =>
+        Promise.all([
+            axios.get<LabProfile[]>("/api/lab-profiles"),
+            axios.get<Template[]>("/api/templates"),
+        ])
+            .then(([profilesResponse, templatesResponse]) => {
+                setProfiles(Array.isArray(profilesResponse.data) ? profilesResponse.data : []);
+                setTemplates(Array.isArray(templatesResponse.data) ? templatesResponse.data : []);
+            })
+            .catch((err: unknown) => {
+                setError(getErrorMessage(err, "Failed to load lab profiles."));
+            })
+            .finally(() => setFetching(false));
+
     const fetchData = async () => {
         setFetching(true);
         setError(null);
-        try {
-            const [profilesResponse, templatesResponse] = await Promise.all([
-                axios.get<LabProfile[]>("/api/lab-profiles"),
-                axios.get<Template[]>("/api/templates"),
-            ]);
-            setProfiles(Array.isArray(profilesResponse.data) ? profilesResponse.data : []);
-            setTemplates(Array.isArray(templatesResponse.data) ? templatesResponse.data : []);
-        } catch (err) {
-            setError(getErrorMessage(err, "Failed to load lab profiles."));
-        } finally {
-            setFetching(false);
-        }
+        await loadData();
     };
 
     useEffect(() => {
-        void fetchData();
+        void loadData();
     }, []);
 
 

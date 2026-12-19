@@ -19,7 +19,7 @@
 //    - router.tsx — the index route under "/"
 // -----------------------------------------------------------
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import axios from "axios";
 import { useNavigate } from "react-router-dom";
 import Box from "@mui/material/Box";
@@ -181,37 +181,41 @@ function AdminDashboard() {
     const [error, setError] = useState<string | null>(null);
     const [lastRefreshed, setLastRefreshed] = useState<Date | null>(null);
 
-    const fetchAll = async (showLoading = true) => {
-        if (showLoading) {
-            setFetching(true);
-            setError(null);
-        }
-        try {
-            const [usersRes, instancesRes, templatesRes] = await Promise.all([
-                axios.get<User[]>("/api/auth/users"),
-                axios.get<Instance[]>("/api/instances/all"),
-                axios.get<unknown[]>("/api/templates"),
-            ]);
-            setUsers(Array.isArray(usersRes.data) ? usersRes.data : []);
-            setInstances(
-                Array.isArray(instancesRes.data) ? instancesRes.data : [],
-            );
-            setTemplateCount(
-                Array.isArray(templatesRes.data) ? templatesRes.data.length : 0,
-            );
-            setLastRefreshed(new Date());
-        } catch (err) {
-            setError(getErrorMessage(err, "Failed to load dashboard data."));
-        } finally {
-            if (showLoading) setFetching(false);
-        }
-    };
+    // Only the mount load passes showLoading, and the initial
+    // state already has fetching on and no error. State is set in
+    // promise callbacks so the mount effect never sets it synchronously.
+    const fetchAll = (showLoading = true) =>
+        Promise.all([
+            axios.get<User[]>("/api/auth/users"),
+            axios.get<Instance[]>("/api/instances/all"),
+            axios.get<unknown[]>("/api/templates"),
+        ])
+            .then(([usersRes, instancesRes, templatesRes]) => {
+                setUsers(Array.isArray(usersRes.data) ? usersRes.data : []);
+                setInstances(
+                    Array.isArray(instancesRes.data) ? instancesRes.data : [],
+                );
+                setTemplateCount(
+                    Array.isArray(templatesRes.data)
+                        ? templatesRes.data.length
+                        : 0,
+                );
+                setLastRefreshed(new Date());
+            })
+            .catch((err: unknown) => {
+                setError(getErrorMessage(err, "Failed to load dashboard data."));
+            })
+            .finally(() => {
+                if (showLoading) setFetching(false);
+            });
 
     useEffect(() => {
         void fetchAll();
     }, []);
 
-    const now = Date.now();
+    // "now" is the last refresh time; with no data loaded yet
+    // there is nothing to compare against anyway.
+    const now = lastRefreshed?.getTime() ?? 0;
     const runningCount = instances.filter((i) => i.status === "running").length;
     const expiringSoon = instances
         .filter((i) => {
@@ -438,47 +442,57 @@ function StudentDashboard() {
     } | null>(null);
 
     const prevRef = useRef<Instance[]>([]);
-    const fetchRef = useRef<((showLoading?: boolean) => Promise<void>) | null>(
-        null,
+    const [anyExpiring, setAnyExpiring] = useState(false);
+
+    // Only the mount load passes showLoading, and the initial
+    // state already has fetching on and no error. State is set in
+    // promise callbacks so the mount effect never sets it synchronously.
+    const fetchInstances = useCallback(
+        (showLoading = true) =>
+            axios
+                .get<Instance[]>("/api/instances")
+                .then((res) => {
+                    const next = Array.isArray(res.data) ? res.data : [];
+                    const prev = prevRef.current;
+                    const changed =
+                        prev.length !== next.length ||
+                        next.some(
+                            (n, i) =>
+                                prev[i]?.id !== n.id ||
+                                prev[i]?.status !== n.status ||
+                                prev[i]?.run_until !== n.run_until,
+                        );
+                    if (changed) {
+                        prevRef.current = next;
+                        setInstances(next);
+                    }
+                    // Re-checked on every poll; only re-renders when it flips
+                    const now = Date.now();
+                    setAnyExpiring(
+                        prevRef.current.some((i) => {
+                            if (!i.run_until) return false;
+                            const ms = new Date(i.run_until).getTime() - now;
+                            return ms > 0 && ms < 30 * 60_000;
+                        }),
+                    );
+                })
+                .catch((err: unknown) => {
+                    if (showLoading)
+                        setError(
+                            getErrorMessage(err, "Failed to load instances."),
+                        );
+                })
+                .finally(() => {
+                    if (showLoading) setFetching(false);
+                }),
+        [],
     );
 
-    fetchRef.current = async (showLoading = true) => {
-        if (showLoading) {
-            setFetching(true);
-            setError(null);
-        }
-        try {
-            const res = await axios.get<Instance[]>("/api/instances");
-            const next = Array.isArray(res.data) ? res.data : [];
-            const prev = prevRef.current;
-            const changed =
-                prev.length !== next.length ||
-                next.some(
-                    (n, i) =>
-                        prev[i]?.id !== n.id ||
-                        prev[i]?.status !== n.status ||
-                        prev[i]?.run_until !== n.run_until,
-                );
-            if (changed) {
-                prevRef.current = next;
-                setInstances(next);
-            }
-        } catch (err) {
-            if (showLoading)
-                setError(getErrorMessage(err, "Failed to load instances."));
-        } finally {
-            if (showLoading) setFetching(false);
-        }
-    };
-
     useEffect(() => {
-        void fetchRef.current?.(true);
-        const interval = setInterval(
-            () => void fetchRef.current?.(false),
-            10_000,
-        );
+        void fetchInstances(true);
+        const interval = setInterval(() => void fetchInstances(false), 10_000);
         return () => clearInterval(interval);
-    }, []);
+    }, [fetchInstances]);
 
     const setLoading = (key: string, val: boolean) =>
         setActionLoading((prev) => ({ ...prev, [key]: val }));
@@ -488,7 +502,7 @@ function StudentDashboard() {
         try {
             await axios.post(`/api/instances/${instance.id}/start`, null);
             setSnackbar({ message: "Instance starting…", severity: "info" });
-            setTimeout(() => void fetchRef.current?.(false), 3000);
+            setTimeout(() => void fetchInstances(false), 3000);
         } catch (err) {
             setSnackbar({
                 message: getErrorMessage(err, "Failed to start instance."),
@@ -504,7 +518,7 @@ function StudentDashboard() {
         try {
             await axios.post(`/api/instances/${instance.id}/stop`, null);
             setSnackbar({ message: "Instance stopping…", severity: "info" });
-            setTimeout(() => void fetchRef.current?.(false), 3000);
+            setTimeout(() => void fetchInstances(false), 3000);
         } catch (err) {
             setSnackbar({
                 message: getErrorMessage(err, "Failed to stop instance."),
@@ -538,7 +552,7 @@ function StudentDashboard() {
         try {
             await axios.post(`/api/instances/${instance.id}/renew`, null);
             setSnackbar({ message: "Runtime extended.", severity: "success" });
-            await fetchRef.current?.(false);
+            await fetchInstances(false);
         } catch (err) {
             setSnackbar({
                 message: getErrorMessage(err, "Failed to renew instance."),
@@ -548,12 +562,6 @@ function StudentDashboard() {
             setLoading(`renew-${instance.id}`, false);
         }
     };
-
-    const anyExpiring = instances.some((i) => {
-        if (!i.run_until) return false;
-        const ms = new Date(i.run_until).getTime() - Date.now();
-        return ms > 0 && ms < 30 * 60_000;
-    });
 
     return (
         <Stack spacing={2}>

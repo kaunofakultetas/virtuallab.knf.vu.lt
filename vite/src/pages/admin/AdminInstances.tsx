@@ -12,7 +12,7 @@
 //    - router.tsx — route /admin/instances
 // -----------------------------------------------------------
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import axios from "axios";
 import { getErrorMessage } from "@/utils/errors";
 import Box from "@mui/material/Box";
@@ -87,7 +87,7 @@ export default function AdminInstances() {
     const [instances, setInstances] = useState<Instance[]>([]);
     const [templates, setTemplates] = useState<Template[]>([]);
     const [profiles, setProfiles] = useState<LabProfile[]>([]);
-    const [fetching, setFetching] = useState(false);
+    const [fetching, setFetching] = useState(true);
     const [error, setError] = useState<string | null>(null);
     const [typeFilter, setTypeFilter] = useState<TypeFilter>("all");
     const [snackbar, setSnackbar] = useState<{
@@ -108,78 +108,89 @@ export default function AdminInstances() {
     const [deletingId, setDeletingId] = useState<string | null>(null);
     const [copyingIpId, setCopyingIpId] = useState<string | null>(null);
 
+    // Clock for the runtime column, ticked by the 5 s poll so the
+    // countdown stays fresh even when no row changed.
+    const [now, setNow] = useState(() => Date.now());
+
     const prevInstancesRef = useRef<Instance[]>([]);
-    const fetchInstancesRef = useRef<
-        ((showLoading?: boolean) => Promise<void>) | null
-    >(null);
 
-    const templateMap = useRef<Record<number, Template>>({});
+    const templateMap = useMemo<Record<number, Template>>(
+        () => Object.fromEntries(templates.map((t) => [t.id, t])),
+        [templates],
+    );
+
+    // showLoading is only true for the mount load, which `fetching`
+    // already starts in; polls and post-action refreshes pass false.
+    // State is only set in the promise callbacks, never synchronously,
+    // so the mount effect below can call this directly.
+    const fetchInstances = useCallback(
+        (showLoading = true) =>
+            axios
+                .get<Instance[]>("/api/instances/all")
+                .then(
+                    (res) => {
+                        const next = Array.isArray(res.data) ? res.data : [];
+
+                        const hasChanged =
+                            prevInstancesRef.current.length !== next.length ||
+                            next.some(
+                                (n, i) =>
+                                    prevInstancesRef.current[i]?.id !== n.id ||
+                                    prevInstancesRef.current[i]?.status !==
+                                        n.status ||
+                                    prevInstancesRef.current[i]?.run_until !==
+                                        n.run_until,
+                            );
+
+                        if (hasChanged) {
+                            prevInstancesRef.current = next;
+                            setInstances(next);
+                        }
+                    },
+                    (err) => {
+                        if (showLoading)
+                            setError(
+                                getErrorMessage(err, "Failed to load instances."),
+                            );
+                    },
+                )
+                .finally(() => {
+                    if (showLoading) setFetching(false);
+                }),
+        [],
+    );
+
     useEffect(() => {
-        templateMap.current = Object.fromEntries(
-            templates.map((t) => [t.id, t]),
-        );
-    }, [templates]);
-
-    fetchInstancesRef.current = async (showLoading = true) => {
-        if (showLoading) {
-            setFetching(true);
-            setError(null);
-        }
-        try {
-            const res = await axios.get<Instance[]>("/api/instances/all");
-            const next = Array.isArray(res.data) ? res.data : [];
-
-            const hasChanged =
-                prevInstancesRef.current.length !== next.length ||
-                next.some(
-                    (n, i) =>
-                        prevInstancesRef.current[i]?.id !== n.id ||
-                        prevInstancesRef.current[i]?.status !== n.status ||
-                        prevInstancesRef.current[i]?.run_until !== n.run_until,
-                );
-
-            if (hasChanged) {
-                prevInstancesRef.current = next;
-                setInstances(next);
+        const fetchTemplates = async () => {
+            try {
+                const res = await axios.get<Template[]>("/api/templates");
+                setTemplates(Array.isArray(res.data) ? res.data : []);
+            } catch {
+                // non-critical
             }
-        } catch (err) {
-            if (showLoading)
-                setError(getErrorMessage(err, "Failed to load instances."));
-        } finally {
-            if (showLoading) setFetching(false);
-        }
-    };
+        };
 
-    useEffect(() => {
-        void fetchInstancesRef.current?.(true);
+        const fetchProfiles = async () => {
+            try {
+                const response = await axios.get<LabProfile[]>("/api/lab-profiles");
+                const next = Array.isArray(response.data) ? response.data : [];
+                setProfiles(next);
+            } catch {
+                // non-critical
+            }
+        };
+
+        void fetchInstances(true);
         void fetchTemplates();
         void fetchProfiles();
 
         const interval = setInterval(() => {
-            void fetchInstancesRef.current?.(false);
+            setNow(Date.now());
+            void fetchInstances(false);
         }, 5_000);
 
         return () => clearInterval(interval);
-    }, []);
-
-    const fetchTemplates = async () => {
-        try {
-            const res = await axios.get<Template[]>("/api/templates");
-            setTemplates(Array.isArray(res.data) ? res.data : []);
-        } catch {
-            // non-critical
-        }
-    };
-
-    const fetchProfiles = async () => {
-        try {
-            const response = await axios.get<LabProfile[]>("/api/lab-profiles");
-            const next = Array.isArray(response.data) ? response.data : [];
-            setProfiles(next);
-        } catch {
-            // non-critical
-        }
-    };
+    }, [fetchInstances]);
 
     // Preselect the default profile (or the only one), and its template if it has just one.
     const openCreate = () => {
@@ -212,21 +223,21 @@ export default function AdminInstances() {
         withAction(String(instance.id), async () => {
             await axios.post(`/api/instances/${instance.id}/start`, null);
             setSnackbar({ message: "Instance starting...", severity: "info" });
-            setTimeout(() => void fetchInstancesRef.current?.(false), 3000);
+            setTimeout(() => void fetchInstances(false), 3000);
         });
 
     const handleStop = (instance: Instance) =>
         withAction(String(instance.id), async () => {
             await axios.post(`/api/instances/${instance.id}/stop`, null);
             setSnackbar({ message: "Instance stopping...", severity: "info" });
-            setTimeout(() => void fetchInstancesRef.current?.(false), 3000);
+            setTimeout(() => void fetchInstances(false), 3000);
         });
 
     const handleReboot = (instance: Instance) =>
         withAction(String(instance.id), async () => {
             await axios.post(`/api/instances/${instance.id}/reboot`, null);
             setSnackbar({ message: "Instance rebooting...", severity: "info" });
-            setTimeout(() => void fetchInstancesRef.current?.(false), 3000);
+            setTimeout(() => void fetchInstances(false), 3000);
         });
 
     const handleRenew = (instance: Instance) =>
@@ -236,7 +247,7 @@ export default function AdminInstances() {
                 message: "Runtime extended by 3 hours.",
                 severity: "success",
             });
-            await fetchInstancesRef.current?.(false);
+            await fetchInstances(false);
         });
 
     const handleConnect = async (instance: Instance) => {
@@ -340,7 +351,7 @@ export default function AdminInstances() {
             setCreateOpen(false);
             setSelectedProfileId("");
             setSelectedTemplateId("");
-            await fetchInstancesRef.current?.(false);
+            await fetchInstances(false);
         } catch (err) {
             setSnackbar({
                 message: getErrorMessage(err, "Failed to create instance."),
@@ -354,7 +365,7 @@ export default function AdminInstances() {
     const formatRunUntil = (runUntil: string | null): string => {
         if (!runUntil) return "No limit";
         const date = new Date(runUntil);
-        const diffMs = date.getTime() - Date.now();
+        const diffMs = date.getTime() - now;
         if (diffMs <= 0) return "Expired";
         const hours = Math.floor(diffMs / (1000 * 60 * 60));
         const minutes = Math.floor((diffMs % (1000 * 60 * 60)) / (1000 * 60));
@@ -363,15 +374,15 @@ export default function AdminInstances() {
 
     const filteredInstances = instances.filter((inst) => {
         if (typeFilter === "all") return true;
-        const tmpl = templateMap.current[inst.template_id];
+        const tmpl = templateMap[inst.template_id];
         return tmpl?.type === typeFilter;
     });
 
     const studentCount = instances.filter(
-        (i) => templateMap.current[i.template_id]?.type === "student_vm",
+        (i) => templateMap[i.template_id]?.type === "student_vm",
     ).length;
     const labCount = instances.filter(
-        (i) => templateMap.current[i.template_id]?.type === "lab_vm",
+        (i) => templateMap[i.template_id]?.type === "lab_vm",
     ).length;
 
     return (
@@ -465,7 +476,7 @@ export default function AdminInstances() {
                         ) : (
                             filteredInstances.map((instance) => {
                                 const tmpl =
-                                    templateMap.current[instance.template_id];
+                                    templateMap[instance.template_id];
                                 const isLoading =
                                     actionLoading[String(instance.id)] ||
                                     actionLoading[`session-${instance.id}`];

@@ -117,31 +117,39 @@ export default function AdminNetwork() {
         severity: "success" | "error";
     } | null>(null);
 
+    // The mount load starts from the initial fetching/error state, so only
+    // later reloads need to reset them first. State is only set in promise
+    // callbacks, so the mount effect never sets it synchronously.
+    const loadData = (showLoading: boolean) =>
+        Promise.all([
+            axios.get<NetworkReadiness>("/api/network/readiness"),
+            axios.get<NetworkGroupSummary[]>("/api/network/groups"),
+            axios.get<GroupPeering[]>("/api/network/peerings"),
+        ])
+            .then(([readinessResponse, groupsResponse, peeringsResponse]) => {
+                setReadiness(readinessResponse.data);
+                setGroups(Array.isArray(groupsResponse.data) ? groupsResponse.data : []);
+                setPeerings(Array.isArray(peeringsResponse.data) ? peeringsResponse.data : []);
+            })
+            .catch((err: unknown) => {
+                if (showLoading) {
+                    setError(getErrorMessage(err, "Failed to load network state."));
+                }
+            })
+            .finally(() => {
+                if (showLoading) setFetching(false);
+            });
+
     const fetchData = async (showLoading = true) => {
         if (showLoading) {
             setFetching(true);
             setError(null);
         }
-        try {
-            const [readinessResponse, groupsResponse, peeringsResponse] = await Promise.all([
-                axios.get<NetworkReadiness>("/api/network/readiness"),
-                axios.get<NetworkGroupSummary[]>("/api/network/groups"),
-                axios.get<GroupPeering[]>("/api/network/peerings"),
-            ]);
-            setReadiness(readinessResponse.data);
-            setGroups(Array.isArray(groupsResponse.data) ? groupsResponse.data : []);
-            setPeerings(Array.isArray(peeringsResponse.data) ? peeringsResponse.data : []);
-        } catch (err) {
-            if (showLoading) {
-                setError(getErrorMessage(err, "Failed to load network state."));
-            }
-        } finally {
-            if (showLoading) setFetching(false);
-        }
+        await loadData(showLoading);
     };
 
     useEffect(() => {
-        void fetchData(true);
+        void loadData(true);
     }, []);
 
     // Only groups that hold an allocation can be peered: peering is rendered as

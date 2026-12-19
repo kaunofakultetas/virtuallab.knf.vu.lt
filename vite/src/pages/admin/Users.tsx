@@ -56,7 +56,7 @@ const roleOptions = [
 
 export default function Users() {
     const [users, setUsers] = useState<User[]>([]);
-    const [fetching, setFetching] = useState(false);
+    const [fetching, setFetching] = useState(true);
     const [error, setError] = useState<string | null>(null);
     const [snackbar, setSnackbar] = useState<{
         message: string;
@@ -86,22 +86,27 @@ export default function Users() {
     const [sortOrder, setSortOrder] = useState<"asc" | "desc">("desc");
     const [passwordRevealed, setPasswordRevealed] = useState(false);
 
-    useEffect(() => {
-        void fetchUsers();
-    }, []);
+    // State is only set in promise callbacks, so the mount effect can call this
+    // directly; `fetching` starts true to cover that first load.
+    const loadUsers = () =>
+        axios
+            .get<User[]>("/api/auth/users")
+            .then(
+                (response) =>
+                    setUsers(Array.isArray(response.data) ? response.data : []),
+                (err) => setError(getErrorMessage(err, "Failed to load users.")),
+            )
+            .finally(() => setFetching(false));
 
     const fetchUsers = async () => {
         setFetching(true);
         setError(null);
-        try {
-            const response = await axios.get<User[]>("/api/auth/users");
-            setUsers(Array.isArray(response.data) ? response.data : []);
-        } catch (err) {
-            setError(getErrorMessage(err, "Failed to load users."));
-        } finally {
-            setFetching(false);
-        }
+        await loadUsers();
     };
+
+    useEffect(() => {
+        void loadUsers();
+    }, []);
 
     const handleCreateClose = () => {
         setCreateOpen(false);

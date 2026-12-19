@@ -17,7 +17,7 @@
 //    - router.tsx — route /instances
 // -----------------------------------------------------------
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import axios from "axios";
 import Box from "@mui/material/Box";
 import Stack from "@mui/material/Stack";
@@ -73,6 +73,14 @@ const statusColor: Record<string, "success" | "warning" | "error" | "default"> =
         quarantined: "error",
     };
 
+// Cookies ignore ports, so this rides along to the :8888 proxy where the
+// backend forward-auth reads it. SameSite=Lax lets it accompany the
+// top-level navigation that follows. Lives outside the component because
+// the React Compiler rejects writes to globals from component code.
+function setWebTargetCookie(instanceId: Instance["id"]) {
+    document.cookie = `webTargetMachine=${instanceId}; path=/; SameSite=Lax; Secure`;
+}
+
 export default function Instances() {
     const [instances, setInstances] = useState<Instance[]>([]);
     const [profiles, setProfiles] = useState<LabProfile[]>([]);
@@ -105,41 +113,56 @@ export default function Instances() {
         ((showLoading?: boolean) => Promise<void>) | null
     >(null);
 
-    // Define fetchInstances as a stable ref so the interval always calls the latest version
-    fetchInstancesRef.current = async (showLoading = true) => {
-        if (showLoading) {
-            setFetching(true);
-            setError(null);
-        }
-        try {
-            const response = await axios.get<Instance[]>("/api/instances");
-            const next = Array.isArray(response.data) ? response.data : [];
-
-            // Only update state if data actually changed
-            const hasChanged =
-                prevInstancesRef.current.length !== next.length ||
-                next.some(
-                    (n, i) =>
-                        prevInstancesRef.current[i]?.id !== n.id ||
-                        prevInstancesRef.current[i]?.status !== n.status ||
-                        prevInstancesRef.current[i]?.name !== n.name ||
-                        prevInstancesRef.current[i]?.run_until !== n.run_until,
-                );
-
-            if (hasChanged) {
-                prevInstancesRef.current = next;
-                setInstances(next);
-            }
-        } catch (err) {
+    // Define fetchInstances as a stable ref so the interval always calls the latest version.
+    // Written in a layout effect (refs are off-limits during render), which still runs
+    // before the mount effect below makes the first call.
+    useLayoutEffect(() => {
+        fetchInstancesRef.current = async (showLoading = true) => {
             if (showLoading) {
-                setError(getErrorMessage(err, "Failed to load instances."));
+                setFetching(true);
+                setError(null);
             }
-        } finally {
-            if (showLoading) {
-                setFetching(false);
+            try {
+                const response = await axios.get<Instance[]>("/api/instances");
+                const next = Array.isArray(response.data) ? response.data : [];
+
+                // Only update state if data actually changed
+                const hasChanged =
+                    prevInstancesRef.current.length !== next.length ||
+                    next.some(
+                        (n, i) =>
+                            prevInstancesRef.current[i]?.id !== n.id ||
+                            prevInstancesRef.current[i]?.status !== n.status ||
+                            prevInstancesRef.current[i]?.name !== n.name ||
+                            prevInstancesRef.current[i]?.run_until !== n.run_until,
+                    );
+
+                if (hasChanged) {
+                    prevInstancesRef.current = next;
+                    setInstances(next);
+                }
+            } catch (err) {
+                if (showLoading) {
+                    setError(getErrorMessage(err, "Failed to load instances."));
+                }
+            } finally {
+                if (showLoading) {
+                    setFetching(false);
+                }
             }
-        }
-    };
+        };
+    });
+
+    const fetchProfiles = () =>
+        axios.get<LabProfile[]>("/api/lab-profiles").then(
+            (response) => {
+                const next = Array.isArray(response.data) ? response.data : [];
+                setProfiles(next);
+            },
+            () => {
+                // Silently fail — profiles are only needed for creation
+            },
+        );
 
     useEffect(() => {
         void fetchInstancesRef.current?.(true);
@@ -151,16 +174,6 @@ export default function Instances() {
 
         return () => clearInterval(interval);
     }, []);
-
-    const fetchProfiles = async () => {
-        try {
-            const response = await axios.get<LabProfile[]>("/api/lab-profiles");
-            const next = Array.isArray(response.data) ? response.data : [];
-            setProfiles(next);
-        } catch {
-            // Silently fail — profiles are only needed for creation
-        }
-    };
 
     // Preselect the default profile (or the only one), and its template if it has just one.
     const openCreate = () => {
@@ -242,10 +255,7 @@ export default function Instances() {
                 null,
             );
             if (response.data.type === "web") {
-                // Cookies ignore ports, so this rides along to the :8888 proxy where
-                // the backend forward-auth reads it. SameSite=Lax lets it accompany
-                // the top-level navigation below.
-                document.cookie = `webTargetMachine=${instance.id}; path=/; SameSite=Lax; Secure`;
+                setWebTargetCookie(instance.id);
                 window.open(
                     `https://${window.location.hostname}:8888/`,
                     "_blank",

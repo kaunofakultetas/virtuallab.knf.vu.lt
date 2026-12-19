@@ -46,30 +46,35 @@ interface GuacConnection {
 
 export default function AdminGuacamole() {
     const [connections, setConnections] = useState<GuacConnection[]>([]);
-    const [fetching, setFetching] = useState(false);
+    const [fetching, setFetching] = useState(true);
     const [error, setError] = useState<string | null>(null);
     const [lastRefreshed, setLastRefreshed] = useState<Date | null>(null);
 
 
+    // The mount load starts from the initial fetching/error state, so only
+    // the refresh button needs to reset them first. State is only set in
+    // promise callbacks, so the mount effect never sets it synchronously.
+    const loadConnections = () =>
+        axios
+            .get<GuacConnection[]>("/api/guacamole/connections")
+            .then((res) => {
+                setConnections(Array.isArray(res.data) ? res.data : []);
+                setLastRefreshed(new Date());
+            })
+            .catch((err: unknown) => {
+                setError(getErrorMessage(err, "Failed to load Guacamole connections."));
+            })
+            .finally(() => setFetching(false));
+
     const fetchConnections = async () => {
         setFetching(true);
         setError(null);
-        try {
-            const res = await axios.get<GuacConnection[]>(
-                "/api/guacamole/connections",
-            );
-            setConnections(Array.isArray(res.data) ? res.data : []);
-            setLastRefreshed(new Date());
-        } catch (err) {
-            setError(getErrorMessage(err, "Failed to load Guacamole connections."));
-        } finally {
-            setFetching(false);
-        }
+        await loadConnections();
     };
 
 
     useEffect(() => {
-        void fetchConnections();
+        void loadConnections();
     }, []);
 
 

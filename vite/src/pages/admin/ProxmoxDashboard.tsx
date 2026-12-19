@@ -49,39 +49,36 @@ interface RunningProxmoxVm {
 
 export default function AdminProxmoxDashboard() {
     const [instances, setInstances] = useState<RunningProxmoxVm[]>([]);
-    const [fetching, setFetching] = useState(false);
+    const [fetching, setFetching] = useState(true);
     const [error, setError] = useState<string | null>(null);
     const [lastRefreshed, setLastRefreshed] = useState<Date | null>(null);
 
 
     // showLoading=false is the 5 s background poll: no spinner, no error
-    // banner — stale data beats a flickering table.
-    const fetchRunningInstances = async (showLoading = true) => {
-        if (showLoading) {
-            setFetching(true);
-            setError(null);
-        }
-
-        try {
-            const res = await axios.get<RunningProxmoxVm[]>(
-                "/api/instances/all/running",
-            );
-            const data = Array.isArray(res.data) ? res.data : [];
-            setInstances(data.sort((a, b) => a.vmid - b.vmid));
-            setLastRefreshed(new Date());
-        } catch (err) {
-            if (showLoading) {
-                setError(
-                    getErrorMessage(
-                        err,
-                        "Failed to load running Proxmox instances.",
-                    ),
-                );
-            }
-        } finally {
-            if (showLoading) setFetching(false);
-        }
-    };
+    // banner — stale data beats a flickering table. The one showLoading call
+    // is the mount load, which starts from the initial fetching/error state;
+    // state is only set in promise callbacks, never synchronously.
+    const fetchRunningInstances = (showLoading = true) =>
+        axios
+            .get<RunningProxmoxVm[]>("/api/instances/all/running")
+            .then((res) => {
+                const data = Array.isArray(res.data) ? res.data : [];
+                setInstances(data.sort((a, b) => a.vmid - b.vmid));
+                setLastRefreshed(new Date());
+            })
+            .catch((err: unknown) => {
+                if (showLoading) {
+                    setError(
+                        getErrorMessage(
+                            err,
+                            "Failed to load running Proxmox instances.",
+                        ),
+                    );
+                }
+            })
+            .finally(() => {
+                if (showLoading) setFetching(false);
+            });
 
 
     useEffect(() => {

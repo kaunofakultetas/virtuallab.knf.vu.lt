@@ -26,6 +26,10 @@
 //    - main.tsx — RouterProvider
 // -----------------------------------------------------------
 
+// The route table is configuration, not a component module: fast refresh
+// never applies to it, so its lazy page bindings are not an HMR problem.
+/* eslint-disable react-refresh/only-export-components */
+
 import { lazy, Suspense } from "react";
 import { createBrowserRouter } from "react-router-dom";
 import axios from "axios";
