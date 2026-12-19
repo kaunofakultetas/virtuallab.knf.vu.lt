@@ -26,6 +26,7 @@
 
 // Shared singletons
 import { pool } from "@/utils/db";
+import { migrate } from "@/utils/migrate";
 import { logger } from "@/utils/logger";
 import { metadata } from "@/utils/metadata";
 import { initSaml } from "@/utils/saml";
@@ -60,8 +61,6 @@ import { DRIFT_RECONCILER_PRINCIPAL } from "@/network/drift-principal";
 import express, { Application, Request, Response } from "express";
 import cookieParser from "cookie-parser";
 import { Server } from "http";
-import path from "path";
-import fs from "fs";
 
 
 const app: Application = express();
@@ -230,9 +229,7 @@ async function bootstrap() {
     assertSigningSecret();
 
     try {
-        const schemaPath = path.join(__dirname, "..", "schema.sql");
-        const schema = fs.readFileSync(schemaPath, "utf-8");
-        await pool.query(schema);
+        await migrate(pool);
         await metadata.initDefaults();
         logger.info("Database schema is up to date");
 

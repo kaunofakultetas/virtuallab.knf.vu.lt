@@ -72,8 +72,9 @@ Production deployment uses a committed, clean Git revision:
 
 The script validates the Compose model, starts PostgreSQL if needed, writes a
 compressed database backup under `_DATA/deployment-backups`, builds backend and
-endpoint images tagged with the current Git SHA, applies `backend/schema.sql` in a
-transaction, waits for Compose health checks, and runs an authenticated read-only
+endpoint images tagged with the current Git SHA, starts them (the backend applies
+any new `backend/migrations/` on boot, each in its own transaction), waits for
+Compose health checks, and runs an authenticated read-only
 infrastructure reconciliation using the first configured admin account. It
 updates services in place; it does not unconditionally stop the stack first or
 follow logs indefinitely. At least one admin user must already exist.

@@ -42,6 +42,18 @@ jobs:
     defaults:
       run:
         working-directory: backend
+    # Tests that need PostgreSQL (migrations, the labnet snapshot SQL) each
+    # create a throwaway database here. Without TEST_DATABASE_URL they fail
+    # in CI rather than skip.
+    services:
+      postgres:
+        image: postgres:17-alpine # as docker-compose.yml
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports: ["5432:5432"]
+        options: --health-cmd pg_isready --health-interval 2s --health-timeout 2s --health-retries 30
+    env:
+      TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/postgres
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7

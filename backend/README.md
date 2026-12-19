@@ -32,7 +32,7 @@ constraints; persisted allocation tuples are authoritative when desired state is
 projected. Allocation moves a group from `planned` (or an unallocated `error`)
 to `creating` and records the full desired-plan SHA-256 revision.
 
-Applying `schema.sql` performs a preflight over existing `network_groups` data
+Migration `001_initial.sql` (formerly `schema.sql`) performs a preflight over existing `network_groups` data
 before installing allocation constraints. Resolve any reported partial tuple,
 out-of-pool VLAN, or allocation/lifecycle mismatch before deployment. The
 allocator does not enable `active`, mutate Proxmox, or release reservations. A

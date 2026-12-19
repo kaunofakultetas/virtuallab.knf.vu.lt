@@ -354,11 +354,19 @@ export const Instances = {
                 }
 
                 const sqlResp = await client.query<{ id: number }>(
+                    // ip_host: the lowest free host number in the group's
+                    // /24 (NULL without a group, or when it is full: such a VM
+                    // stays out of labnet's policy). The owner's advisory lock
+                    // above serialises this; the UNIQUE constraint backs it.
                     `INSERT INTO instances (
                         owner_id, template_id, proxmox_id, name, run_until,
-                        network_group_id, provisioning_started_at
+                        network_group_id, provisioning_started_at, ip_host
                      )
-                     VALUES ($1, $2, $3, $4, NOW() + make_interval(hours => $5), $6, NOW())
+                     VALUES ($1, $2, $3, $4, NOW() + make_interval(hours => $5), $6, NOW(),
+                        (SELECT min(h) FROM generate_series(2, 254) h
+                          WHERE $6::int IS NOT NULL
+                            AND NOT EXISTS (SELECT 1 FROM instances
+                                             WHERE network_group_id = $6 AND ip_host = h)))
                      RETURNING id`,
                     [
                         userId,

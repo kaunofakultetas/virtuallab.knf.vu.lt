@@ -110,7 +110,8 @@ revision, then in order:
 2. Starts PostgreSQL if needed and writes a compressed backup under
    `_DATA/deployment-backups`.
 3. Builds `virtual-lab-backend` and `virtual-lab-endpoint`, tagged with the SHA.
-4. Applies `backend/schema.sql` in one transaction.
+4. Starts the new images. The backend applies any new `backend/migrations/` on
+   boot, each in its own transaction, and exits if one fails.
 5. Waits for Compose health checks.
 6. Runs an authenticated read-only reconciliation smoke test, using the first
    configured admin account.
@@ -166,9 +167,9 @@ Roles are `api-docker` (the application stack) and `guacamole` (its own Compose
 file under `infra/guacamole/`). Options are `--repository`, `--ref` (default
 `main`), and `--install-root` (default `/srv/virtual-proxmox-lab`).
 
-`update` rebuilds images through Compose. It does **not** take a database backup,
-apply `schema.sql`, or run the smoke test — use `runUpdateThisStack.sh` for a
-production application deploy.
+`update` rebuilds images through Compose. It does **not** take a database backup
+or run the smoke test, though the backend still applies migrations when it
+starts — use `runUpdateThisStack.sh` for a production application deploy.
 
 For `api-docker`, `install` stops after checkout when `.env` is absent. Create
 that file first; the runtime preparation step also creates the external Docker

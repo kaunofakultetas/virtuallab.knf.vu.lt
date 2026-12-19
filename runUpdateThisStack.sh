@@ -116,11 +116,9 @@ previous_backend_image="$(container_image_id virtual-lab-backend)"
 previous_endpoint_image="$(container_image_id virtual-lab-endpoint)"
 deployment_started=true
 
-log "Applying database schema in one transaction"
-VIRTUAL_LAB_IMAGE_TAG="$IMAGE_TAG" "${COMPOSE[@]}" exec -T virtual-lab-postgres \
-	sh -c 'psql -v ON_ERROR_STOP=1 --single-transaction -U "$POSTGRES_USER" -d "$POSTGRES_DB"' \
-	< backend/schema.sql
-
+# The backend applies database migrations when it starts. A failing one rolls
+# back its own transaction and the backend exits, so --wait below fails into
+# the rollback with the database unchanged.
 log "Starting revision $GIT_SHA and waiting for service health"
 VIRTUAL_LAB_IMAGE_TAG="$IMAGE_TAG" "${COMPOSE[@]}" up -d --no-build --wait
 

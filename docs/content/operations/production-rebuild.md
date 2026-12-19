@@ -843,14 +843,15 @@ pct exec 201 -- sh -lc 'cd /srv/virtual-proxmox-lab && \
 pct exec 201 -- sh -lc 'cd /srv/virtual-proxmox-lab && ./runUpdateThisStack.sh'
 ```
 
-The deploy backs up PostgreSQL, builds tagged images, applies `schema.sql` in one
-transaction, waits for health, and finishes with an authenticated read-only
+The deploy backs up PostgreSQL, builds tagged images, starts them (the backend
+applies new migrations from `backend/migrations/` on boot, each in one
+transaction), waits for health, and finishes with an authenticated read-only
 reconciliation smoke test. A failure after the images are swapped restores the
 previous ones automatically; database changes are not reversed, and the backup
 path is printed.
 
 :::note The first deploy on a virgin database fails at the last step
-The smoke test needs an admin account, and `schema.sql` seeds only the
+The smoke test needs an admin account, and the migrations seed only the
 `system-drift-reconciler` student. Expect
 `an admin user is required for the reconciliation smoke test`. The stack is up
 by that point — create the admin, then rerun the deploy and it passes.

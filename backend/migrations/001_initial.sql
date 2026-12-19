@@ -1,3 +1,7 @@
+-- Migration 001: the V1 schema, formerly backend/schema.sql. Frozen: never
+-- edit a merged migration; add the next numbered file instead. Idempotent, so
+-- a database from before migrations runs it once more and records it.
+
 DO $$
 BEGIN
     CREATE TYPE user_role AS ENUM ('admin', 'student');
