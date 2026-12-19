@@ -6,7 +6,7 @@
 //  and a real database behind the snapshot.
 //
 //  Covers src/labnet.ts (syncLabnet, requestSync,
-//  labnetMetrics). Needs TEST_DATABASE_URL.
+//  labnetMetrics, portLog). Needs TEST_DATABASE_URL.
 // -----------------------------------------------------------
 
 import assert from "node:assert/strict";
@@ -15,7 +15,7 @@ import { createServer, IncomingMessage, Server, ServerResponse } from "node:http
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { labnetMetrics, requestSync, syncLabnet } from "../src/labnet";
+import { LabnetUnavailableError, labnetMetrics, portLog, requestSync, syncLabnet } from "../src/labnet";
 import { labnetSyncErrorsTotal } from "../src/utils/metrics";
 import { migrate } from "../src/utils/migrate";
 import { freshDatabase, noDatabase } from "./pg-helper";
@@ -35,6 +35,12 @@ async function fakeLabnet(): Promise<Fake> {
         }
         if (req.method === "GET" && req.url === "/metrics") {
             return res.writeHead(200).end("labnet_drops_total{port=\"lnt-a\",reason=\"quic-denied\"} 3\n");
+        }
+        if (req.method === "GET" && req.url === "/ports/lnt-8d/log") {
+            return res.writeHead(200).end('{"entries":[{"reason":"quic-denied","count":2}],"flows":[],"flows_dropped":0}');
+        }
+        if (req.method === "GET" && req.url?.startsWith("/ports/")) {
+            return res.writeHead(404).end('{"error":"no such port"}');
         }
         if (req.method === "PUT" && req.url === "/policy") {
             fake.puts++;
@@ -127,4 +133,19 @@ test("labnet's metrics are passed through, and never fail the scrape", async () 
     assert.equal(await labnetMetrics(target), "", "labnet down");
     assert.equal(await labnetMetrics({ socket: "/nonexistent/api.sock", db: undefined as never }), "");
     assert.equal(await labnetMetrics(undefined), "", "not configured");
+});
+
+test("a port's log is passed through, and a missing port is null", async () => {
+    const fake = await fakeLabnet();
+    const target = { socket: fake.socket, db: undefined as never };
+    try {
+        assert.deepEqual(await portLog("lnt-8d", target), {
+            entries: [{ reason: "quic-denied", count: 2 }], flows: [], flows_dropped: 0,
+        });
+        assert.equal(await portLog("lnt-zz", target), null);
+    } finally {
+        fake.server.close();
+    }
+    await assert.rejects(portLog("lnt-8d", target), LabnetUnavailableError);
+    await assert.rejects(portLog("lnt-8d", undefined), LabnetUnavailableError);
 });

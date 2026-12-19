@@ -51,6 +51,8 @@ import DeleteOutlinedIcon from "@mui/icons-material/DeleteOutlined";
 import ContentCopyOutlinedIcon from "@mui/icons-material/ContentCopyOutlined";
 import KeyOutlinedIcon from "@mui/icons-material/KeyOutlined";
 import MonitorOutlinedIcon from "@mui/icons-material/MonitorOutlined";
+import NetworkCheckOutlinedIcon from "@mui/icons-material/NetworkCheckOutlined";
+import { TrafficDialog } from "@/components/admin/TrafficDialog";
 import type { Instance, Template } from "@/types/instances";
 import type { LabProfile } from "@/types/labProfiles";
 import Switch from "@mui/material/Switch";
@@ -111,6 +113,7 @@ export default function AdminInstances() {
     );
     const [deletingId, setDeletingId] = useState<string | null>(null);
     const [copyingIpId, setCopyingIpId] = useState<string | null>(null);
+    const [trafficOf, setTrafficOf] = useState<Instance | null>(null);
 
     // Clock for the runtime column, ticked by the 5 s poll so the
     // countdown stays fresh even when no row changed.
@@ -705,6 +708,14 @@ export default function AdminInstances() {
                                                     </IconButton>
                                                 </span>
                                             </Tooltip>
+                                            <Tooltip title="Traffic (labnet's log for this VM)">
+                                                <IconButton
+                                                    size="small"
+                                                    onClick={() => setTrafficOf(instance)}
+                                                >
+                                                    <NetworkCheckOutlinedIcon fontSize="small" />
+                                                </IconButton>
+                                            </Tooltip>
                                             <Tooltip title="Copy VM password (user: user)">
                                                 <IconButton
                                                     size="small"
@@ -898,6 +909,8 @@ export default function AdminInstances() {
                     </Button>
                 </DialogActions>
             </Dialog>
+
+            <TrafficDialog instance={trafficOf} onClose={() => setTrafficOf(null)} />
 
             <Snackbar
                 open={Boolean(snackbar)}

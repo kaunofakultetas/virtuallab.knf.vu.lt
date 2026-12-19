@@ -27,6 +27,7 @@
 //    POST   /instances/:instanceId/reboot — reboot VM
 //    POST   /instances/:instanceId/renew  — extend runtime
 //    GET    /instances/:instanceId/ip     — the VM's address, as a list
+//    GET    /instances/:instanceId/traffic — labnet's log for its port (admin)
 // -----------------------------------------------------------
 
 import {
@@ -36,6 +37,7 @@ import {
     InstanceQuotaExceededError,
 } from "@/controllers/instances.controller";
 import { IncusError } from "@/incus";
+import { LabnetUnavailableError, portLog, tapName } from "@/labnet";
 import { LabProfiles } from "@/controllers/lab-profiles.controller";
 import { Templates } from "@/controllers/templates.controller";
 import { isAdmin, isAuthenticated } from "@/middleware/auth.middleware";
@@ -603,6 +605,47 @@ router.get(
         }
 
         return res.status(200).json([instance.ipv4]);
+    },
+);
+
+
+
+
+
+
+
+
+// -----------------------------------------------------------
+// GET /instances/:instanceId/traffic
+// -----------------------------------------------------------
+//
+// What labnet decided for the VM's port: its recent drops and
+// allowed proxied connections, and the flows the VM started,
+// as labnet sends them. 404 when labnet has no such port (the
+// VM is not running), 503 when labnet cannot answer.
+//
+// Used by:
+//   - admin/TrafficDialog.tsx
+// -----------------------------------------------------------
+
+router.get(
+    "/:instanceId/traffic",
+    isAuthenticated,
+    isAdmin,
+    validateRequest({ params: instanceIdParamSchema }),
+    async (req, res) => {
+        const id = parseInt(req.params.instanceId as string, 10);
+        try {
+            const log = await portLog(tapName(id));
+            if (log === null) return res.status(404).json({ message: "labnet has no port for this VM; is it running?" });
+            return res.json(log);
+        } catch (err) {
+            if (err instanceof LabnetUnavailableError) {
+                return res.status(503).json({ message: err.message });
+            }
+            logger.error({ err, instanceId: id }, "Could not read the VM's traffic");
+            return res.status(500).json({ message: "Could not read the VM's traffic" });
+        }
     },
 );
 

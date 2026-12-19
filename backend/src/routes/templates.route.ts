@@ -6,6 +6,7 @@
 //  template's image is on the Incus host.
 //
 //    GET    /templates              — list (role-filtered)
+//    GET    /templates/images       — the host's VM images (admin)
 //    GET    /templates/:id          — one template (admin)
 //    POST   /templates              — create (admin)
 //    DELETE /templates/:id          — delete (admin)
@@ -66,6 +67,41 @@ router.get("/", isAuthenticated, (req, res) => {
                 logger.error(err, "Error fetching templates:");
                 res.status(500).json({ error: "Failed to fetch templates" });
             });
+    }
+});
+
+
+
+
+
+
+
+
+// -----------------------------------------------------------
+// GET /templates/images
+// -----------------------------------------------------------
+//
+// The VM images on the Incus host, for the template form's
+// image picker: one row per alias. firmware "legacy-bios"
+// means the VM boots SeaBIOS (images saved from Proxmox).
+// Registered before /:id so it is not taken for an id.
+//
+// Used by:
+//   - components/templates/TemplateFormDialog.tsx
+// -----------------------------------------------------------
+
+router.get("/images", isAuthenticated, isAdmin, async (_req, res) => {
+    try {
+        const images = await incus().listImages();
+        return res.json(images.flatMap((i) => i.aliases.map((a) => ({
+            alias: a.name,
+            description: i.properties?.description ?? a.description ?? "",
+            firmware: i.properties?.firmware ?? null,
+            size: i.size,
+        }))));
+    } catch (err) {
+        logger.error({ err }, "Could not list Incus images");
+        return res.status(502).json({ error: "Could not list the Incus images" });
     }
 });
 

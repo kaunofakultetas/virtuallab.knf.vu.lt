@@ -304,6 +304,24 @@ export function requestSync(target: LabnetTarget | undefined = configured): void
     });
 }
 
+// A port's recent decisions and the flows its VM started (labnet's
+// GET /ports/{tap}/log), as labnet sends them; null for a tap labnet does
+// not have. Throws LabnetUnavailableError when labnet cannot answer.
+export class LabnetUnavailableError extends Error {}
+
+export async function portLog(tap: string, target: LabnetTarget | undefined = configured): Promise<unknown> {
+    if (!target) throw new LabnetUnavailableError("labnet is not configured (LABNET_SOCKET)");
+    let res;
+    try {
+        res = await call(target, "GET", `/ports/${encodeURIComponent(tap)}/log`, undefined, 3000);
+    } catch (err) {
+        throw new LabnetUnavailableError(`labnet unreachable: ${(err as Error).message}`);
+    }
+    if (res.status === 404) return null;
+    if (res.status !== 200) throw new LabnetUnavailableError(`labnet answered ${res.status}`);
+    return JSON.parse(res.text);
+}
+
 // labnet's own Prometheus text, appended to the backend's /metrics (labnet
 // cannot be scraped on its Unix socket). Never fails the scrape.
 export async function labnetMetrics(target: LabnetTarget | undefined = configured): Promise<string> {

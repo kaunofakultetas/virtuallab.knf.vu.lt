@@ -2,7 +2,8 @@
 //  [*] Components — the template create/edit dialog
 //
 //  The shared form both template admin pages drive:
-//  identity, image and size on top, then connection settings that
+//  identity, image (picked from the Incus host's images, or
+//  typed) and size on top, then connection settings that
 //  swap with the connection type (console has none). SSH
 //  credential fields use the
 //  three-way mode selects — "creatorId" and "userId" are
@@ -18,6 +19,8 @@
 // -----------------------------------------------------------
 
 import React from "react";
+import axios from "axios";
+import Autocomplete from "@mui/material/Autocomplete";
 import Box from "@mui/material/Box";
 import Dialog from "@mui/material/Dialog";
 import DialogTitle from "@mui/material/DialogTitle";
@@ -33,6 +36,14 @@ import Divider from "@mui/material/Divider";
 import Typography from "@mui/material/Typography";
 import type { ConnectionType } from "@/types/templates";
 import { connectionTypeLabels } from "@/utils/templates";
+
+// One alias of a VM image on the Incus host (GET /templates/images).
+interface HostImage {
+    alias: string;
+    description: string;
+    firmware: string | null; // "legacy-bios" for images saved from Proxmox
+    size: number;
+}
 
 export type SshCredentialMode = "creatorId" | "userId" | "custom";
 
@@ -101,6 +112,21 @@ export function TemplateFormDialog({
 }: TemplateFormDialogProps) {
     const hasTypeOptions = Boolean(typeOptions?.length);
 
+    // The host's images, fetched each time the dialog opens; an empty list if
+    // Incus cannot be reached (the alias can still be typed).
+    const [images, setImages] = React.useState<HostImage[] | null>(null);
+    React.useEffect(() => {
+        if (!open) return;
+        let cancelled = false;
+        axios.get<HostImage[]>("/api/templates/images")
+            .then(({ data }) => !cancelled && setImages(data))
+            .catch(() => !cancelled && setImages([]));
+        return () => {
+            cancelled = true;
+        };
+    }, [open]);
+    const imageOnHost = images?.some((i) => i.alias === values.image);
+
     return (
         <Dialog open={open} onClose={onClose} fullWidth maxWidth="sm">
             <Box
@@ -148,15 +174,39 @@ export function TemplateFormDialog({
                             </MenuItem>
                         ))}
                     </TextField>
-                    <TextField
-                        label="Image alias"
-                        value={values.image}
-                        onChange={(event) =>
-                            onChange({ image: event.target.value })
-                        }
-                        required
-                        fullWidth
-                        size="small"
+                    <Autocomplete
+                        freeSolo
+                        options={images?.map((i) => i.alias) ?? []}
+                        loading={images === null}
+                        inputValue={values.image}
+                        onInputChange={(_e, image) => onChange({ image })}
+                        renderOption={({ key, ...props }, alias) => {
+                            const image = images?.find((i) => i.alias === alias);
+                            return (
+                                <li key={key} {...props}>
+                                    <Box>
+                                        <Typography variant="body2">{alias}</Typography>
+                                        <Typography variant="caption" color="text.secondary">
+                                            {image?.firmware ?? "UEFI"} · {((image?.size ?? 0) / 2 ** 30).toFixed(1)} GiB
+                                            {image?.description ? ` · ${image.description}` : ""}
+                                        </Typography>
+                                    </Box>
+                                </li>
+                            );
+                        }}
+                        renderInput={(params) => (
+                            <TextField
+                                {...params}
+                                label="Image alias"
+                                required
+                                size="small"
+                                helperText={
+                                    values.image && images?.length && !imageOnHost
+                                        ? "Not on the Incus host: import it before creating VMs from this template"
+                                        : undefined
+                                }
+                            />
+                        )}
                     />
                     <Stack direction="row" spacing={2}>
                         <TextField
