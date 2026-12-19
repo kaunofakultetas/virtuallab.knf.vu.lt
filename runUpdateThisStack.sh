@@ -17,10 +17,11 @@ fi
 }
 
 if (( EUID == 0 )); then
-	readonly DOCKER=(docker)
+	readonly SUDO=()
 else
-	readonly DOCKER=(sudo docker)
+	readonly SUDO=(sudo)
 fi
+readonly DOCKER=("${SUDO[@]}" docker)
 readonly COMPOSE=("${DOCKER[@]}" compose)
 GIT_SHA="$("${GIT[@]}" rev-parse --verify HEAD)" || {
 	printf '[deploy] ERROR: cannot resolve the deployed Git revision\n' >&2
@@ -110,7 +111,18 @@ VIRTUAL_LAB_IMAGE_TAG="$IMAGE_TAG" "${COMPOSE[@]}" exec -T virtual-lab-postgres 
 	sh -c 'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB"' | gzip > "$BACKUP_FILE"
 
 log "Building immutable application images with tag $IMAGE_TAG"
-VIRTUAL_LAB_IMAGE_TAG="$IMAGE_TAG" "${COMPOSE[@]}" build --pull virtual-lab-backend virtual-lab-endpoint
+VIRTUAL_LAB_IMAGE_TAG="$IMAGE_TAG" "${COMPOSE[@]}" build --pull virtual-lab-backend virtual-lab-endpoint virtual-lab-ssh-bridge
+
+# labnet is a host service, not part of the stack (deploy/labnet.service).
+log "Updating labnet"
+"${SUDO[@]}" ./scripts/update-labnet.sh
+
+# The host files install.sh put in place are not updated here.
+for pair in deploy/labnet.service:/etc/systemd/system/labnet.service \
+	deploy/virtual-lab-guard.service:/etc/systemd/system/virtual-lab-guard.service \
+	deploy/host.nft:/etc/virtual-lab/host.nft labnet/host-guard.nft:/etc/virtual-lab/host-guard.nft; do
+	cmp -s "${pair%%:*}" "${pair#*:}" || log "WARNING: ${pair%%:*} changed; run install.sh again to apply it"
+done
 
 previous_backend_image="$(container_image_id virtual-lab-backend)"
 previous_endpoint_image="$(container_image_id virtual-lab-endpoint)"

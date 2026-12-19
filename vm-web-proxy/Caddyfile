@@ -1,7 +1,8 @@
-# Final-hop dynamic proxy for the web-UI feature. Runs on the Guacamole VM, the
-# only host with vmbr20 reach to student VMs. The upstream Caddy (virtuallab:8888)
-# has already authenticated the request and set X-Target-Host / X-Target-Proto from
-# the backend; we just proxy to whatever target those headers name.
+# Final-hop dynamic proxy for the web-UI feature: the stack's
+# virtual-lab-web-proxy, which reaches the VMs over the lab-access network.
+# The upstream Caddy (the endpoint's :8888 site) has already authenticated the
+# request and set X-Target-Host / X-Target-Proto from the backend; we just
+# proxy to whatever target those headers name.
 #
 # Cookie handling: virtuallab.knf.vu.lt:443 and :8888 share a cookie jar (cookies
 # ignore ports), so the student's session JWT (`token`) and `webTargetMachine` ride

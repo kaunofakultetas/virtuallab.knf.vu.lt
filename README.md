@@ -64,28 +64,34 @@ with `Ctrl+C`; add `--remove-orphans` after topology changes, or run
 
 ## Production Deployment
 
-Production deployment uses a committed, clean Git revision:
+A new host (Debian 13, nested virtualization, one empty disk for VMs) is set
+up with one command; see the [install guide](docs/content/setup/install.md):
+
+```bash
+sudo ./install.sh --domain virtuallab.knf.vu.lt --pool-disk /dev/sdb --admin <vu id> --acme-email admin@knf.vu.lt
+```
+
+Updates deploy a committed, clean Git revision:
 
 ```bash
 ./runUpdateThisStack.sh
 ```
 
 The script validates the Compose model, starts PostgreSQL if needed, writes a
-compressed database backup under `_DATA/deployment-backups`, builds backend and
-endpoint images tagged with the current Git SHA, starts them (the backend applies
-any new `backend/migrations/` on boot, each in its own transaction), waits for
-Compose health checks, and runs an authenticated read-only
-infrastructure reconciliation using the first configured admin account. It
-updates services in place; it does not unconditionally stop the stack first or
-follow logs indefinitely. At least one admin user must already exist.
+compressed database backup under `_DATA/deployment-backups`, builds the backend,
+endpoint and ssh-bridge images tagged with the current Git SHA, rebuilds labnet
+(a host service) and restarts it only if its binary changed, then starts the
+stack (the backend applies any new `backend/migrations/` on boot, each in its
+own transaction) and waits for Compose health checks. It updates services in
+place. Changes to the host files in `deploy/` are applied by running
+`install.sh` again; the script warns when they differ.
 
 If application startup fails, the previous backend and endpoint image IDs are
 restored automatically when available. Database changes are not automatically
 reversed; restore the backup named in the failure output after diagnosing the
-failed schema or application revision. Keep `.env` and the configured Access
-observer credential directory present on the deployment host.
+failed schema or application revision.
 
 For an explicitly disposable development environment whose checkout contains
 operator overlays, `./runUpdateThisStack.sh --allow-dirty` performs the same
-backup, schema, health, smoke-test, and rollback workflow with a uniquely tagged
-rehearsal image. Never use that option for a production deployment.
+backup, health and rollback workflow with a uniquely tagged rehearsal image.
+Never use that option for a production deployment.

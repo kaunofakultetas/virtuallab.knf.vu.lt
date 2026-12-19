@@ -94,8 +94,8 @@ http://{$CADDY_IP_HTTP_HOST:disabled.invalid} {
     }
 }
 
-virtuallab.knf.vu.lt {
-    tls admin@knf.vu.lt
+{$DOMAIN} {
+    tls {$CADDY_TLS}
 
     import virtual_lab_routes
 
@@ -105,8 +105,8 @@ virtuallab.knf.vu.lt {
     }
 }
 
-virtuallab.knf.vu.lt:8888 {
-    tls admin@knf.vu.lt
+{$DOMAIN}:8888 {
+    tls {$CADDY_TLS}
 
     route {
         import geo_block_non_vu
@@ -116,7 +116,7 @@ virtuallab.knf.vu.lt:8888 {
             copy_headers X-Target-Host X-Target-Proto
         }
 
-        reverse_proxy 10.10.10.50:9443 {
+        reverse_proxy virtual-lab-web-proxy:9443 {
             header_up X-Forwarded-For {remote_host}
         }
     }

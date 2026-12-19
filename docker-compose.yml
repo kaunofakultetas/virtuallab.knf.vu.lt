@@ -14,6 +14,10 @@ services:
 
         environment:
             CADDY_IP_HTTP_HOST: ${CADDY_IP_HTTP_HOST:-disabled.invalid}
+            # The site's name, and its certificate: an ACME account email, or
+            # "internal" for Caddy's own CA (a host without public DNS).
+            DOMAIN: ${DOMAIN:?Set DOMAIN in .env}
+            CADDY_TLS: ${CADDY_TLS:-internal}
 
         ports:
             - 80:80
@@ -42,7 +46,9 @@ services:
             # Caddy substitutes {$INCUS_HOST_ADDRESS} when it adapts the
             # Caddyfile, so this must be present in the container, not just on
             # the Compose host.
-            - INCUS_HOST_ADDRESS=${INCUS_HOST_ADDRESS:?Set INCUS_HOST_ADDRESS in .env}
+            # The Incus API's address on the host: the dummy interface lab-api
+            # (deploy/virtual-lab-guard.service), reached over "external".
+            - INCUS_HOST_ADDRESS=${INCUS_HOST_ADDRESS:-10.10.13.1}
         volumes:
             - ./exit/Caddyfile:/etc/caddy/Caddyfile:ro
         networks:
@@ -89,12 +95,17 @@ services:
             # pinned server certificate is checked end to end.
             - INCUS_URL=https://exit:8443
             - INCUS_CERT_DIR=/run/incus
+            # labnet's policy socket, root:labnet 0660 (deploy/labnet.service).
+            - LABNET_SOCKET=/run/labnet/api.sock
 
         volumes:
             - ./certs/:/certs/:ro
             # client.crt, client.key (restricted to the Incus project "lab")
             # and the Incus server.crt the client pins.
-            - ${INCUS_CERTS_DIR:?Set INCUS_CERTS_DIR in .env}:/run/incus:ro
+            - ${INCUS_CERTS_DIR:-./_DATA/incus}:/run/incus:ro
+            - /run/labnet:/run/labnet
+        group_add:
+            - ${LABNET_GID:?Set LABNET_GID in .env (the labnet group)}
 
         depends_on:
             virtual-lab-postgres:
@@ -111,8 +122,8 @@ services:
 
     # The browser terminal's SSH client (ssh-bridge/index.mjs). It trusts the
     # X-Target-* headers the endpoint copies from the backend's ssh-auth, so it
-    # is never published and only the endpoint reaches it. Its route to the
-    # VMs (the lab-access network) comes with the single stack in stage 4.
+    # is never published and only the endpoint reaches it (on "isolated"). It
+    # reaches the VMs over lab-access, and nothing else (labnet/host-guard.nft).
     virtual-lab-ssh-bridge:
         container_name: virtual-lab-ssh-bridge
         build:
@@ -121,6 +132,25 @@ services:
         read_only: true
         networks:
             - isolated
+            - lab-access
+        restart: unless-stopped
+
+
+    # The web-UI proxy behind the endpoint's :8888 site: it forwards to the VM
+    # the backend's proxy-auth named in X-Target-Host, and strips the lab's own
+    # cookies on the way. The same trust and networks as the ssh-bridge.
+    virtual-lab-web-proxy:
+        container_name: virtual-lab-web-proxy
+        image: caddy:2-alpine
+        read_only: true
+        volumes:
+            - ./vm-web-proxy/Caddyfile:/etc/caddy/Caddyfile:ro
+        tmpfs:
+            - /config
+            - /data
+        networks:
+            - isolated
+            - lab-access
         restart: unless-stopped
 
 
@@ -201,8 +231,30 @@ volumes:
     caddy_config:
 
 networks:
+    # Internet and campus access for the endpoint and the exit container, and
+    # the exit's way to the Incus API (deploy/host.nft names the bridge).
     external:
-        external: true                          # created once by the operator
+        name: vl-external
+        driver: bridge
+        driver_opts:
+            com.docker.network.bridge.name: br-vl-external
+        ipam:
+            config:
+                - subnet: 10.10.12.0/24
+                  gateway: 10.10.12.1
+
+    # The containers that open sessions to VMs. The host routes 10.200.0.0/16
+    # from here into labnet-access, and nowhere else (labnet/host-guard.nft
+    # matches the bridge name).
+    lab-access:
+        name: vl-lab-access
+        driver: bridge
+        driver_opts:
+            com.docker.network.bridge.name: br-lab-access
+        ipam:
+            config:
+                - subnet: 10.10.14.0/24
+                  gateway: 10.10.14.1
 
     isolated:
         name: vl-isolated
