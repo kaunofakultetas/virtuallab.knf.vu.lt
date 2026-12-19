@@ -8,8 +8,8 @@ import (
 	"testing"
 )
 
-// The snapshot contract with the backend. Stage 3's builder must produce
-// documents this accepts.
+// The snapshot contract with the backend: backend/test/labnet-snapshot.test.ts
+// builds this exact document from database rows.
 func TestGoldenSnapshot(t *testing.T) {
 	raw, err := os.ReadFile("testdata/snapshot.json")
 	if err != nil {
@@ -19,7 +19,7 @@ func TestGoldenSnapshot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	vm := p.ByTap["lnt-k3j9x0q2ab1"]
+	vm := p.ByTap["lnt-8d"]
 	if p.Generation != 4711 || vm == nil || vm.IP != [4]byte{10, 200, 5, 25} || !vm.hasPort(22) || vm.Group.Gateway != [4]byte{10, 200, 5, 1} {
 		t.Fatalf("parsed %+v", p)
 	}

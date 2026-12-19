@@ -55,6 +55,16 @@ export const httpInFlightRequests = new Gauge({
     registers: [registry],
 });
 
+// -----------------------------------------------------------
+// labnet — written by labnet.ts when a policy push fails
+// -----------------------------------------------------------
+
+export const labnetSyncErrorsTotal = new Counter({
+    name: "vlab_labnet_sync_errors_total",
+    help: "Policy pushes to labnet that failed (labnet keeps its previous policy)",
+    registers: [registry],
+});
+
 
 
 

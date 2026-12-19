@@ -17,6 +17,7 @@
 // -----------------------------------------------------------
 
 import { pool } from "@/utils/db";
+import { requestSync } from "@/labnet";
 import { z } from "zod";
 
 export class NetworkPolicyError extends Error {}
@@ -128,6 +129,7 @@ export async function addAllowedDomain(
          RETURNING profile_id, domain, include_subdomains`,
         [profileId, input.domain, input.include_subdomains],
     );
+    requestSync();
     return result.rows[0];
 }
 
@@ -154,6 +156,7 @@ export async function removeAllowedDomain(
         "DELETE FROM allowed_web_domains WHERE profile_id = $1 AND domain = $2",
         [profileId, domain.trim().toLowerCase()],
     );
+    requestSync();
     return (result.rowCount ?? 0) > 0;
 }
 
@@ -249,6 +252,7 @@ export async function addGroupPeering(
          RETURNING group_a_id, group_b_id`,
         [pair.group_a_id, pair.group_b_id],
     );
+    requestSync();
     // DO NOTHING returns no row when the peering already exists, which is a
     // successful outcome for an idempotent add rather than a missing result.
     return result.rows[0] ?? pair;
@@ -278,5 +282,6 @@ export async function removeGroupPeering(
         "DELETE FROM group_peerings WHERE group_a_id = $1 AND group_b_id = $2",
         [pair.group_a_id, pair.group_b_id],
     );
+    requestSync();
     return (result.rowCount ?? 0) > 0;
 }

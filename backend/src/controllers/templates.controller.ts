@@ -20,6 +20,7 @@ import {
     UpdateTemplateDTO,
 } from "@/types/templates";
 import { pool } from "@/utils/db";
+import { requestSync } from "@/labnet";
 
 
 // -----------------------------------------------------------
@@ -191,6 +192,7 @@ export const Templates = {
             `UPDATE templates SET ${fields.join(", ")}, updated_at = NOW() WHERE id = $${idx} RETURNING *`,
             values,
         );
+        requestSync(); // a template's connection settings are its VMs' session ports
 
         return res.rows[0] as Template;
     },

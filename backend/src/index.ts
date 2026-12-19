@@ -18,6 +18,7 @@
 //    /network          — networkRouter
 //
 //  Background jobs (toad-scheduler):
+//    every 10 s  — labnet policy sync (when LABNET_SOCKET is set)
 //    every 15 s  — instance status sync from Proxmox
 //    every 15 s  — Prometheus gauge refresh (pollMetrics)
 //    every 1 m   — expired instance removal
@@ -27,6 +28,8 @@
 // Shared singletons
 import { pool } from "@/utils/db";
 import { migrate } from "@/utils/migrate";
+import { labnetEnabled, syncLabnet } from "@/labnet";
+import { labnetSyncErrorsTotal } from "@/utils/metrics";
 import { logger } from "@/utils/logger";
 import { metadata } from "@/utils/metadata";
 import { initSaml } from "@/utils/saml";
@@ -232,6 +235,29 @@ async function bootstrap() {
         await migrate(pool);
         await metadata.initDefaults();
         logger.info("Database schema is up to date");
+
+        // labnet runs on the policy in the database: push it now and keep it
+        // in step. Every change site also requests a sync; the tick catches
+        // anything else (instance create/delete, edits outside the app).
+        if (labnetEnabled) {
+            const labnetSyncJob = new SimpleIntervalJob(
+                { seconds: 10, runImmediately: true },
+                new AsyncTask(
+                    "labnet policy sync",
+                    async () => {
+                        await syncLabnet();
+                    },
+                    (err) => {
+                        labnetSyncErrorsTotal.inc();
+                        logger.error(err, "labnet policy sync failed");
+                    },
+                ),
+                { preventOverrun: true },
+            );
+            scheduler.addSimpleIntervalJob(labnetSyncJob);
+        } else {
+            logger.warn("LABNET_SOCKET is unset: the lab network policy is not pushed to labnet");
+        }
 
         await initSaml();
         logger.info(

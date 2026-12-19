@@ -5,7 +5,9 @@
 //  METRICS_TOKEN — when that env var is unset the endpoint
 //  is PUBLIC, and says so loudly in the log at boot.
 //
-//    GET /metrics — the full registry, Prometheus format
+//    GET /metrics — the full registry, Prometheus format,
+//                   followed by labnet's own metrics when
+//                   LABNET_SOCKET is set
 //
 //  Used by:
 //    - the Prometheus scraper in the monitoring stack
@@ -14,6 +16,7 @@
 import { NextFunction, Request, Response, Router } from "express";
 import { logger } from "@/utils/logger";
 import { registry } from "@/utils/metrics";
+import { labnetMetrics } from "@/labnet";
 
 export const metricsRouter = Router();
 
@@ -41,5 +44,5 @@ const requireToken = (req: Request, res: Response, next: NextFunction) => {
 
 metricsRouter.get("/", requireToken, async (_req: Request, res: Response) => {
     res.setHeader("Content-Type", registry.contentType);
-    res.status(200).send(await registry.metrics());
+    res.status(200).send((await registry.metrics()) + (await labnetMetrics()));
 });

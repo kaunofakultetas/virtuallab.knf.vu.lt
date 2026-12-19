@@ -28,6 +28,7 @@ import {
 import { STUDENT_TEMPLATE_COLUMNS_ALIASED } from "@/controllers/templates.controller";
 import { Template } from "@/types/templates";
 import { pool } from "@/utils/db";
+import { requestSync } from "@/labnet";
 import { PoolClient } from "pg";
 
 type LabProfileRow = Omit<LabProfile, "domains" | "templates">;
@@ -287,6 +288,7 @@ export const LabProfiles = {
                 await replaceTemplates(client, id, input.template_ids);
             }
             await client.query("COMMIT");
+            requestSync(); // allow_same_group and the allowlist are labnet policy
             return LabProfiles.getById(id);
         } catch (error) {
             await client.query("ROLLBACK");
