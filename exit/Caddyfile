@@ -12,21 +12,12 @@
 			}
 		}
 
-		# Proxmox API — blind TCP forward, no SNI (raw IP backend).
-		# PROXMOX_HOST_ADDRESS differs per host, so it is supplied from .env
-		# rather than baked in: a hardcoded address here silently points one
-		# deployment's control plane at the other's Proxmox, which presents as
-		# 401 on every API call rather than as a connection failure.
-		:8006 {
+		# Incus API — blind TCP forward, so TLS (the backend's client
+		# certificate, the pinned server certificate) runs end to end.
+		# INCUS_HOST_ADDRESS differs per host, so it is supplied from .env.
+		:8443 {
 			route {
-				proxy {$PROXMOX_HOST_ADDRESS}:8006
-			}
-		}
-
-		# Restricted Access observer SSH; the server forces a read-only command.
-		:2222 {
-			route {
-				proxy {$PROXMOX_HOST_ADDRESS}:22
+				proxy {$INCUS_HOST_ADDRESS}:8443
 			}
 		}
 

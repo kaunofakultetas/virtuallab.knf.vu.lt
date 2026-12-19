@@ -122,50 +122,6 @@ deployment_started=true
 log "Starting revision $GIT_SHA and waiting for service health"
 VIRTUAL_LAB_IMAGE_TAG="$IMAGE_TAG" "${COMPOSE[@]}" up -d --no-build --wait
 
-smoke_user="$(VIRTUAL_LAB_IMAGE_TAG="$IMAGE_TAG" "${COMPOSE[@]}" exec -T virtual-lab-postgres \
-	sh -c 'psql -Atq -U "$POSTGRES_USER" -d "$POSTGRES_DB" \
-		-c "SELECT vu_id FROM users WHERE role = '\''admin'\'' ORDER BY vu_id LIMIT 1"')"
-[[ -n "$smoke_user" ]] || fail "an admin user is required for the reconciliation smoke test"
-
-log "Running authenticated read-only reconciliation smoke test"
-VIRTUAL_LAB_IMAGE_TAG="$IMAGE_TAG" "${COMPOSE[@]}" exec -T \
-	-e "DEPLOYMENT_SMOKE_USER=$smoke_user" virtual-lab-backend node <<'NODE'
-const { randomUUID } = require("node:crypto");
-const jwt = require("jsonwebtoken");
-
-const token = jwt.sign(
-	{ vu_id: process.env.DEPLOYMENT_SMOKE_USER, role: "admin" },
-	process.env.BACKEND_JWT_SECRET,
-	{ expiresIn: "5m" },
-);
-
-fetch("http://localhost:3000/network/reconciliation-attempts", {
-	method: "POST",
-	headers: {
-		authorization: `Bearer ${token}`,
-		"content-type": "application/json",
-	},
-	body: JSON.stringify({
-		apply: false,
-		idempotency_key: `deployment-${randomUUID()}`,
-	}),
-}).then(async (response) => {
-	const body = await response.json();
-	if (response.status !== 202 || body.status !== "succeeded") {
-		throw new Error(`reconciliation smoke test failed with HTTP ${response.status}`);
-	}
-	process.stdout.write(JSON.stringify({
-		attempt_id: body.id,
-		status: body.status,
-		checks: Array.isArray(body.checks) ? body.checks.length : 0,
-		actions: Array.isArray(body.actions) ? body.actions.length : 0,
-	}) + "\n");
-}).catch((error) => {
-	console.error(error.message);
-	process.exit(1);
-});
-NODE
-
 deployment_started=false
 log "Deployment completed successfully"
 "${COMPOSE[@]}" ps

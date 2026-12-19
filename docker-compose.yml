@@ -39,18 +39,17 @@ services:
         user: 1000:1000
         read_only: true
         environment:
-            # Caddy substitutes {$PROXMOX_HOST_ADDRESS} when it adapts the
+            # Caddy substitutes {$INCUS_HOST_ADDRESS} when it adapts the
             # Caddyfile, so this must be present in the container, not just on
             # the Compose host.
-            - PROXMOX_HOST_ADDRESS=${PROXMOX_HOST_ADDRESS:?Set PROXMOX_HOST_ADDRESS in .env}
+            - INCUS_HOST_ADDRESS=${INCUS_HOST_ADDRESS:?Set INCUS_HOST_ADDRESS in .env}
         volumes:
             - ./exit/Caddyfile:/etc/caddy/Caddyfile:ro
         networks:
             isolated:
                 ipv4_address: 10.10.11.30
-                # Deployed .env files address this container as `exit:8006`,
-                # `exit:8080` and `*_HOST=exit`. The alias keeps those resolving
-                # after the rename, so no deployment needs a lockstep .env edit.
+                # The backend addresses this container as `exit:8443` (Incus) and
+                # `exit:8080` (Guacamole).
                 aliases:
                     - exit
             external: {}
@@ -87,32 +86,16 @@ services:
         environment:
             - DATABASE_URL=postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@virtual-lab-postgres:5432/${POSTGRES_DB:-backend_db}
             - NODE_EXTRA_CA_CERTS=/certs/logs.knf.vu.lt.crt
-            - ACCESS_OBSERVER_IDENTITY_FILE=/run/access-observer/id_ed25519
-            - ACCESS_OBSERVER_KNOWN_HOSTS_FILE=/run/access-observer/known_hosts
-            - ACCESS_APPLIER_IDENTITY_FILE=/run/access-applier/id_ed25519
-            - ACCESS_APPLIER_KNOWN_HOSTS_FILE=/run/access-applier/known_hosts
-            - ACCESS_TRUNK_APPLIER_IDENTITY_FILE=/run/access-trunk-applier/id_ed25519
-            - ACCESS_TRUNK_APPLIER_KNOWN_HOSTS_FILE=/run/access-trunk-applier/known_hosts
-            - GATEWAY_OBSERVER_IDENTITY_FILE=/run/gateway-observer/id_ed25519
-            - GATEWAY_OBSERVER_KNOWN_HOSTS_FILE=/run/gateway-observer/known_hosts
-            - GATEWAY_APPLIER_IDENTITY_FILE=/run/gateway-applier/id_ed25519
-            - GATEWAY_APPLIER_KNOWN_HOSTS_FILE=/run/gateway-applier/known_hosts
+            # Incus through the exit container, a TCP passthrough, so the
+            # pinned server certificate is checked end to end.
+            - INCUS_URL=https://exit:8443
+            - INCUS_CERT_DIR=/run/incus
 
         volumes:
             - ./certs/:/certs/:ro
-            - ${ACCESS_OBSERVER_CREDENTIALS_DIR:?Set ACCESS_OBSERVER_CREDENTIALS_DIR in .env}:/run/access-observer:ro
-            # The two Access mutating principals. Optional in the same sense the
-            # Gateway applier is: without them provisioning in active mode
-            # refuses, which is the correct outcome for an unconfigured stack.
-            - ${ACCESS_APPLIER_CREDENTIALS_DIR:-./infra/gateway/credentials-absent}:/run/access-applier:ro
-            - ${ACCESS_TRUNK_APPLIER_CREDENTIALS_DIR:-./infra/gateway/credentials-absent}:/run/access-trunk-applier:ro
-            # Gateway observation is optional, so this defaults to a committed
-            # empty directory rather than failing Compose validation. Without the
-            # credentials the dry-run reports no Gateway checks; it does not fail.
-            - ${GATEWAY_OBSERVER_CREDENTIALS_DIR:-./infra/gateway/credentials-absent}:/run/gateway-observer:ro
-            # The mutating principal. Also optional: without it the apply CLI
-            # refuses, which is the correct outcome for an unconfigured stack.
-            - ${GATEWAY_APPLIER_CREDENTIALS_DIR:-./infra/gateway/credentials-absent}:/run/gateway-applier:ro
+            # client.crt, client.key (restricted to the Incus project "lab")
+            # and the Incus server.crt the client pins.
+            - ${INCUS_CERTS_DIR:?Set INCUS_CERTS_DIR in .env}:/run/incus:ro
 
         depends_on:
             virtual-lab-postgres:
