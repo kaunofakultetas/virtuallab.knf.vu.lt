@@ -78,7 +78,9 @@ test("a server that is not the pinned one is refused", async () => {
 test("createVm: one p2p NIC, built here; async operation waited for", async () => {
     const f = await fakeIncus((r, n) => {
         if (r.method === "POST") return async_("op1");
-        return n < 3 ? op(103) : op(200); // still running once, then done
+        // Still running: Incus 6.0 says so with an error once its 30 s wait
+        // runs out (found on a 6 GB image's first create), or as status 103.
+        return n === 2 ? error(500, "context deadline exceeded") : n === 3 ? op(103) : op(200);
     });
     const c = f.client();
     try {
@@ -92,7 +94,7 @@ test("createVm: one p2p NIC, built here; async operation waited for", async () =
         assert.equal(create.body.type, "virtual-machine");
         assert.deepEqual(create.body.source, { type: "image", alias: "tpl-kali" });
         assert.deepEqual(f.seen.slice(1).map((s) => [s.url.pathname, s.url.searchParams.get("project"), s.url.searchParams.get("timeout")]),
-            [["/1.0/operations/op1/wait", "lab", "30"], ["/1.0/operations/op1/wait", "lab", "30"]]);
+            [["/1.0/operations/op1/wait", "lab", "30"], ["/1.0/operations/op1/wait", "lab", "30"], ["/1.0/operations/op1/wait", "lab", "30"]]);
     } finally {
         await c.close();
         f.server.close();

@@ -29,7 +29,8 @@
 // -----------------------------------------------------------
 
 import { randomBytes } from "node:crypto";
-import { IncomingMessage, Server } from "node:http";
+import { IncomingMessage, Server, ServerResponse } from "node:http";
+import { Socket } from "node:net";
 import { Duplex } from "node:stream";
 import WebSocket, { WebSocketServer } from "ws";
 
@@ -117,9 +118,24 @@ function tokenFrom(cookieHeader: string | undefined): string | undefined {
 
 const PATH = /^\/instances\/(\d+)\/console\/([0-9a-f]{32})$/;
 
-function onUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer) {
+type Handler = (req: IncomingMessage, res: ServerResponse) => void;
+
+// Node sends every request carrying Upgrade here, not to Express. Caddy's
+// forward_auth copies a websocket's Upgrade header onto its check, so
+// /instances/ssh-auth arrives this way: anything that is not a console
+// socket is answered by the app as a plain request, on this socket.
+function asPlainRequest(app: Handler, req: IncomingMessage, socket: Duplex) {
+    const res = new ServerResponse(req);
+    res.assignSocket(socket as Socket);
+    res.shouldKeepAlive = false;
+    res.on("finish", () => socket.end());
+    socket.on("error", () => {});
+    app(req, res);
+}
+
+function onUpgrade(app: Handler, req: IncomingMessage, socket: Duplex, head: Buffer) {
     const m = PATH.exec(new URL(req.url ?? "/", "http://backend").pathname);
-    if (!m) return refuse(socket, 404, "Not Found");
+    if (!m) return asPlainRequest(app, req, socket);
 
     const cross = crossOriginReason(req.method, req.headers);
     if (cross) {
@@ -185,8 +201,8 @@ function pipe(s: Session, browser: WebSocket, up: WebSocket) {
     }
 }
 
-export function attachSessions(server: Server) {
-    server.on("upgrade", onUpgrade);
+export function attachSessions(server: Server, app: Handler) {
+    server.on("upgrade", (req, socket, head) => onUpgrade(app, req, socket, head));
 }
 
 // Ends every session: for shutdown and tests.

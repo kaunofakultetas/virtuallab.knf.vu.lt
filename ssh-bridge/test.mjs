@@ -11,11 +11,12 @@ import { once } from "node:events";
 import test, { after, before } from "node:test";
 import ssh2 from "ssh2";
 import WebSocket from "ws";
-import { bridge } from "./index.mjs";
+import { bridge, retry } from "./index.mjs";
 
 const { Server, utils } = ssh2;
 
 let sshPort;
+let sshServer;
 let bridgePort;
 let servers = [];
 const windows = []; // every pty size the SSH server saw
@@ -48,6 +49,7 @@ before(async () => {
     });
     await new Promise((resolve) => ssh.listen(0, "127.0.0.1", resolve));
     sshPort = ssh.address().port;
+    sshServer = ssh;
     const b = await bridge(0);
     bridgePort = b.address().port;
     servers = [ssh, b];
@@ -112,4 +114,20 @@ test("a refused login ends with a readable line", async () => {
     const seen = await read(ws, "]");
     assert.match(seen, /\[connection failed: All configured authentication methods failed\]/);
     await once(ws, "close");
+});
+
+test("a VM whose SSH server is not up yet is waited for", async () => {
+    retry.ms = 200;
+    // A port with nothing listening, until the server moves there.
+    const probe = new Server({ hostKeys: [utils.generateKeyPairSync("ed25519").private] });
+    await new Promise((resolve) => probe.listen(0, "127.0.0.1", resolve));
+    const port = probe.address().port;
+    await new Promise((resolve) => probe.close(resolve));
+
+    const ws = await open({ ...target(), "X-Target-Host": `127.0.0.1:${port}` });
+    assert.match(await read(ws, "]"), /\[waiting for the VM's SSH server\]/);
+    sshServer.close();
+    await new Promise((resolve) => sshServer.listen(port, "127.0.0.1", resolve));
+    await read(ws, "$ ");
+    ws.close();
 });

@@ -68,17 +68,18 @@ test("a VM's whole life on a real Incus", { skip, timeout: 600_000 }, async () =
         control.close();
         await once(data, "close"); // closing the control ends the session
 
-        // The screen: every SPICE channel is a socket on the same secret, and
-        // a second screen session (another tab) opens beside the first. What
-        // SPICE then does with two viewers is checked in a browser.
+        // The screen: every SPICE channel is a socket on the same secret. A
+        // second screen session (another tab) takes over: the first one's
+        // channels close (in a browser, the first tab offers Reconnect).
         const vga = await c.openConsole(vm.name, "vga");
         const vgaControl = c.websocket(vga.op, vga.control);
         const channels = [c.websocket(vga.op, vga.data), c.websocket(vga.op, vga.data)];
         await Promise.all([vgaControl, ...channels].map((w) => once(w, "open")));
+        const firstClosed = once(channels[0], "close");
         const second = await c.openConsole(vm.name, "vga");
         const secondSockets = [c.websocket(second.op, second.control), c.websocket(second.op, second.data)];
         await Promise.all(secondSockets.map((w) => once(w, "open")));
-        assert.ok(channels.every((w) => w.readyState === WebSocket.OPEN));
+        await firstClosed;
         for (const w of [vgaControl, ...channels, ...secondSockets]) w.terminate();
 
         await c.setState(vm.name, "restart", true);

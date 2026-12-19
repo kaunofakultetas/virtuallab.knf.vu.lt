@@ -13,7 +13,7 @@
 
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import { createServer, Server } from "node:http";
+import { createServer, IncomingMessage, request, Server } from "node:http";
 import { AddressInfo } from "node:net";
 import test, { after, before, beforeEach } from "node:test";
 import jwt from "jsonwebtoken";
@@ -106,7 +106,7 @@ before(async () => {
     app.use(sameOriginMiddleware);
     app.use("/instances", sessionsRouter);
     server = createServer(app);
-    sessions.attachSessions(server);
+    sessions.attachSessions(server, app);
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
     base = `127.0.0.1:${(server.address() as AddressInfo).port}`;
 });
@@ -175,7 +175,7 @@ test("the upgrade checks origin, token, owner and instance", { skip: noDatabase 
     assert.equal(await connect(path, { vu_id: "s2" }), 403, "a sid is only its opener's");
     assert.equal(await connect(`/instances/${stopped}/console/${sid}`), 404);
     assert.equal(await connect(`/instances/${running}/console/${"0".repeat(32)}`), 404);
-    assert.equal(await connect(`/instances/${running}/shell`), 404);
+    assert.equal(await connect(`/instances/${running}/shell`), 404, "not a console path: Express answers, and has no such route");
     assert.equal(conns.filter((c) => c.secret.startsWith("data-")).length, 0, "no data socket reached Incus");
 });
 
@@ -264,6 +264,24 @@ test("ssh-auth names the target and the VM's login", { skip: noDatabase }, async
     const fromProxy = await sshAuth(sshVm, "s1", { Origin: "http://app.test:8888", "Sec-Fetch-Site": "same-site" });
     assert.equal(fromProxy.status, 403, "a page on the :8888 proxy cannot open a terminal");
     assert.equal(fromProxy.headers.get("x-target-password"), null);
+});
+
+// Caddy's forward_auth passes the browser's websocket headers on to ssh-auth.
+test("ssh-auth answers a check that carries a websocket's Upgrade header", { skip: noDatabase }, async () => {
+    // fetch will not send Upgrade, so node:http does.
+    const res = await new Promise<IncomingMessage>((resolve, reject) => {
+        const [host, port] = base.split(":");
+        request({
+            host, port, path: "/instances/ssh-auth",
+            headers: {
+                Cookie: `token=${token("s1")}`, Origin: ORIGIN, "Sec-Fetch-Site": "same-origin", "X-Forwarded-Uri": `/${sshVm}`,
+                Connection: "Upgrade", Upgrade: "websocket", "Sec-WebSocket-Version": "13", "Sec-WebSocket-Key": "dGhlIHNhbXBsZSBub25jZQ==",
+            },
+        }).on("response", resolve).on("upgrade", () => reject(new Error("upgraded"))).on("error", reject).end();
+    });
+    res.resume();
+    assert.equal(res.statusCode, 204);
+    assert.equal(res.headers["x-target-host"], "10.200.0.4:2222");
 });
 
 test("an SSH template's own login is kept", { skip: noDatabase }, async () => {

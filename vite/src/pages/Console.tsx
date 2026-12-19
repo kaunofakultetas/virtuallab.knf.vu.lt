@@ -126,13 +126,15 @@ export default function Console() {
             </Box>
 
             <Box sx={{ flex: 1, minHeight: 0, display: "flex", position: "relative" }}>
-                {current?.url && !current.error && (
+                {/* Kept under the overlay after a close, so the bridge's last
+                    line ("[connection failed: ...]") stays readable. */}
+                {current?.url && (
                     kind === "screen"
-                        ? <Screen key={current.url} url={current.url} onClose={closed} />
-                        : <Terminal key={current.url} url={current.url} resize={kind === "ssh"} onClose={closed} />
+                        ? <Screen key={key} url={current.url} onClose={closed} />
+                        : <Terminal key={key} url={current.url} resize={kind === "ssh"} onClose={closed} />
                 )}
                 {(loadError || current?.error || !current) && (
-                    <Box sx={{ position: "absolute", inset: 0, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 2, color: "#fff", bgcolor: "rgba(0,0,0,0.7)" }}>
+                    <Box sx={{ position: "absolute", left: 0, right: 0, bottom: 0, display: "flex", flexDirection: "column", alignItems: "center", gap: 1, py: 2, color: "#fff", bgcolor: "rgba(0,0,0,0.8)" }}>
                         {loadError || current?.error ? (
                             <>
                                 <Typography>{loadError ?? current?.error}</Typography>

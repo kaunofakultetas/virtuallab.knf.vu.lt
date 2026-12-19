@@ -14,6 +14,9 @@
 //  holding the database, the JWT secret and the Incus
 //  certificate.
 //
+//  A VM that was just started is waited for: the connection
+//  is retried for about a minute before it fails.
+//
 //  On the websocket: binary frames are the terminal's bytes,
 //  both ways; a text frame {"cols":n,"rows":n} resizes.
 //
@@ -36,12 +39,20 @@ function refuse(socket, status, text) {
     socket.end(`HTTP/1.1 ${status} ${text}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
 }
 
+// A VM that was just started has no SSH server yet: until one answers, the
+// connection is retried (retry.ms apart, for about a minute) with a line on
+// the terminal saying so. A refused login is final. Tests shorten it.
+export const retry = { tries: 12, ms: 5000 };
+
 function session(ws, target, cols, rows) {
-    const ssh = new Client();
+    let ssh;
     let stream;
+    let tries = 0;
+    let closed = false;
     const say = (line) => ws.readyState === ws.OPEN && ws.send(Buffer.from(`\r\n[${line}]\r\n`));
     const end = () => {
-        ssh.end();
+        closed = true;
+        ssh?.end();
         if (ws.readyState === ws.OPEN) ws.close();
     };
 
@@ -57,34 +68,48 @@ function session(ws, target, cols, rows) {
     ws.on("close", end);
     ws.on("error", end);
 
-    ssh.on("ready", () => {
-        ssh.shell({ term: "xterm-256color", cols, rows }, (err, s) => {
-            if (err) {
-                say(`no shell: ${err.message}`);
-                return end();
-            }
-            stream = s;
-            s.on("data", (d) => ws.readyState === ws.OPEN && ws.send(d));
-            s.stderr.on("data", (d) => ws.readyState === ws.OPEN && ws.send(d));
-            s.on("close", end);
+    const connect = () => {
+        if (closed) return;
+        const c = (ssh = new Client());
+        let ready = false;
+        c.on("ready", () => {
+            ready = true;
+            c.shell({ term: "xterm-256color", cols, rows }, (err, s) => {
+                if (err) {
+                    say(`no shell: ${err.message}`);
+                    return end();
+                }
+                stream = s;
+                s.on("data", (d) => ws.readyState === ws.OPEN && ws.send(d));
+                s.stderr.on("data", (d) => ws.readyState === ws.OPEN && ws.send(d));
+                s.on("close", end);
+            });
         });
-    });
-    ssh.on("error", (err) => {
-        say(`connection failed: ${err.message}`);
-        end();
-    });
-    ssh.on("close", end);
-    ssh.connect({
-        host: target.host,
-        port: target.port,
-        username: target.user,
-        password: target.password,
-        readyTimeout: 10_000,
-        keepaliveInterval: 15_000,
-        // Every VM is a fresh clone with its own new host key: there is no key
-        // to trust on first use, so any key is accepted.
-        hostVerifier: () => true,
-    });
+        c.on("error", (err) => {
+            if (!ready && err.level !== "client-authentication" && tries < retry.tries) {
+                if (tries++ === 0) say("waiting for the VM's SSH server");
+                c.removeAllListeners("close");
+                c.end();
+                setTimeout(connect, retry.ms);
+                return;
+            }
+            say(`connection failed: ${err.message}`);
+            end();
+        });
+        c.on("close", end);
+        c.connect({
+            host: target.host,
+            port: target.port,
+            username: target.user,
+            password: target.password,
+            readyTimeout: 10_000,
+            keepaliveInterval: 15_000,
+            // Every VM is a fresh clone with its own new host key: there is no key
+            // to trust on first use, so any key is accepted.
+            hostVerifier: () => true,
+        });
+    };
+    connect();
 }
 
 export function bridge(port = 2222) {

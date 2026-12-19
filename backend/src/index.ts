@@ -319,7 +319,7 @@ async function bootstrap() {
         server = app.listen(port, "0.0.0.0", () => {
             logger.info(`Server is running on http://0.0.0.0:${port}`);
         });
-        attachSessions(server);
+        attachSessions(server, app);
     } catch (err) {
         logger.error(err, "Error setting up database schema");
         scheduler.stop();

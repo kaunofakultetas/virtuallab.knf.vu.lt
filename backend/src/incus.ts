@@ -83,6 +83,7 @@ export type IncusState = {
 };
 
 const NAME = /^lab-[a-z0-9]{1,11}$/;
+const STILL_RUNNING = /context deadline exceeded/;
 const TAP = /^lnt-[a-z0-9]{1,11}$/;
 const MAC = /^02:00:0a:c8:[0-9a-f]{2}:[0-9a-f]{2}$/;
 
@@ -135,8 +136,9 @@ export class IncusClient {
             return await this.rawOnce(method, p, body, timeoutMs);
         } catch (err) {
             // Instance names and operation ids are folded, so the label set stays small.
-            // "Already running/stopped" is how setState's no-ops arrive: not a failure.
-            if (!(err instanceof IncusError && /already (running|stopped)/i.test(err.message))) {
+            // "Already running/stopped" is how setState's no-ops arrive, and a
+            // wait that ran out is an operation still running: not failures.
+            if (!(err instanceof IncusError && (/already (running|stopped)/i.test(err.message) || STILL_RUNNING.test(err.message)))) {
                 const op = `${method} ${p.split("?")[0].replace(/lab-[a-z0-9]+/g, ":name").replace(/operations\/[^/]+/, "operations/:id")}`;
                 incusApiErrorsTotal.inc({ op });
             }
@@ -171,18 +173,26 @@ export class IncusClient {
     }
 
     // Each wait call returns within 30 s with the operation as it stands:
-    // 200 done, 400 failed, 401 cancelled, anything else still running.
+    // 200 done, 400 failed, 401 cancelled, anything else still running. An
+    // operation still running when the 30 s run out comes back as the error
+    // "context deadline exceeded" (Incus 6.0), which means: ask again.
     async wait(operation: string, deadlineMs: number): Promise<unknown> {
         const deadline = Date.now() + deadlineMs;
         for (;;) {
-            const env = await this.raw("GET", `${operation}/wait?timeout=30`, undefined, 45_000);
+            if (Date.now() > deadline) {
+                throw new IncusError(504, `operation ${operation} did not finish in time`);
+            }
+            let env: Envelope;
+            try {
+                env = await this.raw("GET", `${operation}/wait?timeout=30`, undefined, 45_000);
+            } catch (err) {
+                if (err instanceof IncusError && STILL_RUNNING.test(err.message)) continue;
+                throw err;
+            }
             const op = env.metadata as { status_code: number; err: string; metadata: unknown };
             if (op.status_code === 200) return op.metadata;
             if (op.status_code === 400 || op.status_code === 401) {
                 throw new IncusError(op.status_code, op.err || "operation failed");
-            }
-            if (Date.now() > deadline) {
-                throw new IncusError(504, `operation ${operation} did not finish in time`);
             }
         }
     }
