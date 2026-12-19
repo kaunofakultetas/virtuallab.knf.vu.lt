@@ -1,0 +1,63 @@
+#!/usr/sbin/nft -f
+#
+# labnet host guard. Static: the installer loads this exact file once, and
+# nothing else changes it. labnet decides what reaches the VMs; this file
+# decides what the host itself accepts from the lab.
+#
+#   - Frames from a VM's tap (lnt-*) never reach the host's network stack.
+#     labnet also drops them with tc at each tap's ingress; this is the
+#     second layer, so `nft flush ruleset` alone does not open the host.
+#   - From labnet-access, the host accepts only replies to connections it
+#     forwarded for the lab-access containers. A VM cannot open a connection
+#     to the host or a published container port, whatever its source port.
+#   - Only the lab-access Docker network may send into the lab, the host
+#     itself never opens a connection into it, and lab addresses never leave
+#     through any other interface (no leak while labnet is stopped).
+#   - Traffic into the lab is masqueraded to the Access address 10.200.255.2.
+#
+# The lab-access Docker network must be created with
+# com.docker.network.bridge.name=br-lab-access so the names below match.
+
+table inet labnet_guard
+delete table inet labnet_guard
+table inet labnet_guard {
+	# After conntrack (-200), before Docker's DNAT (-100).
+	chain prerouting {
+		type filter hook prerouting priority -150; policy accept;
+		iifname "lnt-*" drop
+		iifname "labnet-access" ip saddr != 10.200.0.0/16 drop
+		iifname "labnet-access" ct direction reply ct state established accept
+		iifname "labnet-access" drop
+	}
+
+	chain input {
+		type filter hook input priority -150; policy accept;
+		iifname "labnet-access" drop
+	}
+
+	chain forward {
+		type filter hook forward priority -150; policy accept;
+		oifname "labnet-access" iifname != "br-lab-access" drop
+		ip daddr 10.200.0.0/16 oifname != "labnet-access" drop
+	}
+
+	chain output {
+		type filter hook output priority -150; policy accept;
+		oifname "labnet-access" ct state new drop
+		ip daddr 10.200.0.0/16 oifname != "labnet-access" drop
+	}
+
+	chain postrouting {
+		type nat hook postrouting priority srcnat; policy accept;
+		oifname "labnet-access" masquerade
+	}
+}
+
+table arp labnet_guard
+delete table arp labnet_guard
+table arp labnet_guard {
+	chain input {
+		type filter hook input priority 0; policy accept;
+		iifname "lnt-*" drop
+	}
+}
