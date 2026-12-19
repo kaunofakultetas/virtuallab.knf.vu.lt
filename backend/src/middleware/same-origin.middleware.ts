@@ -27,8 +27,10 @@
 //
 //  Used by:
 //    - index.ts — registered before the routers
+//    - sessions.ts — websocket upgrades
 // -----------------------------------------------------------
 
+import { IncomingHttpHeaders } from "node:http";
 import { NextFunction, Request, Response } from "express";
 import { logger } from "@/utils/logger";
 
@@ -64,6 +66,44 @@ const firstHeader = (value: string | string[] | undefined): string | null => {
 };
 
 
+// Why a request must be refused as cross-origin, or null. Also used by
+// sessions.ts for websocket upgrades, which never pass through Express.
+export function crossOriginReason(
+    method: string | undefined,
+    headers: IncomingHttpHeaders,
+): { reason: string; value: string } | null {
+    // A cross-site TOP-LEVEL navigation that only reads is allowed through:
+    // following a link to a docs page is legitimate, and it cannot
+    // change anything now that every state-changing route is POST/PATCH/DELETE.
+    // Subresource and fetch/XHR requests get no such exemption, which is what
+    // the :8888 attack would have to use. Neither do websockets (mode
+    // "websocket").
+    const isSafeNavigation =
+        (method === "GET" || method === "HEAD") &&
+        firstHeader(headers["sec-fetch-mode"]) === "navigate";
+
+    // `none` is a direct navigation (address bar, bookmark) and is fine.
+    // `same-origin` is the SPA. `same-site` and `cross-site` are not: the
+    // former is exactly the :8888 case this exists to stop.
+    const fetchSite = firstHeader(headers["sec-fetch-site"]);
+    if (
+        fetchSite &&
+        fetchSite !== "same-origin" &&
+        fetchSite !== "none" &&
+        !isSafeNavigation
+    ) {
+        return { reason: "sec-fetch-site", value: fetchSite };
+    }
+
+    const origin = firstHeader(headers.origin);
+    if (publicOrigin && origin && origin !== publicOrigin && !isSafeNavigation) {
+        return { reason: "origin", value: origin };
+    }
+
+    return null;
+}
+
+
 export const sameOriginMiddleware = (
     req: Request,
     res: Response,
@@ -71,39 +111,13 @@ export const sameOriginMiddleware = (
 ) => {
     if (EXEMPT_PATHS.has(req.path)) return next();
 
-    const deny = (reason: string, value: string) => {
+    const refused = crossOriginReason(req.method, req.headers);
+    if (refused) {
         logger.warn(
-            { reason, value, method: req.method, url: req.originalUrl || req.url },
+            { ...refused, method: req.method, url: req.originalUrl || req.url },
             "Rejected a cross-origin request",
         );
         return res.status(403).json({ error: "Cross-origin request rejected" });
-    };
-
-    // A cross-site TOP-LEVEL navigation that only reads is allowed through:
-    // following a link to /guac/ or to a docs page is legitimate, and it cannot
-    // change anything now that every state-changing route is POST/PATCH/DELETE.
-    // Subresource and fetch/XHR requests get no such exemption, which is what
-    // the :8888 attack would have to use.
-    const isSafeNavigation =
-        (req.method === "GET" || req.method === "HEAD") &&
-        firstHeader(req.headers["sec-fetch-mode"]) === "navigate";
-
-    // `none` is a direct navigation (address bar, bookmark) and is fine.
-    // `same-origin` is the SPA. `same-site` and `cross-site` are not: the
-    // former is exactly the :8888 case this exists to stop.
-    const fetchSite = firstHeader(req.headers["sec-fetch-site"]);
-    if (
-        fetchSite &&
-        fetchSite !== "same-origin" &&
-        fetchSite !== "none" &&
-        !isSafeNavigation
-    ) {
-        return deny("sec-fetch-site", fetchSite);
-    }
-
-    const origin = firstHeader(req.headers.origin);
-    if (publicOrigin && origin && origin !== publicOrigin && !isSafeNavigation) {
-        return deny("origin", origin);
     }
 
     return next();

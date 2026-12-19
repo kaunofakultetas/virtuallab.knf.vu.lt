@@ -25,6 +25,18 @@ import { pool } from "@/utils/db";
 import { logger } from "@/utils/logger";
 
 
+// The token's payload, or null when it is invalid, expired or has no user.
+// Also used by sessions.ts, which checks websocket upgrades outside Express.
+export function verifyToken(token: string): TokenPayload | null {
+    try {
+        const decoded = jwt.verify(token, process.env.BACKEND_JWT_SECRET as string) as TokenPayload;
+        return decoded?.vu_id ? decoded : null;
+    } catch {
+        return null;
+    }
+}
+
+
 export const isAuthenticated: RequestHandler = (req, res, next) => {
     const token = req.cookies.token || req.headers.authorization?.split(" ")[1];
 
@@ -32,21 +44,13 @@ export const isAuthenticated: RequestHandler = (req, res, next) => {
         return res.status(401).json({ message: "Unauthorized" });
     }
 
-    try {
-        const decoded = jwt.verify(
-            token,
-            process.env.BACKEND_JWT_SECRET as string,
-        ) as TokenPayload;
-
-        if (!decoded || !decoded.vu_id) {
-            return res.status(401).json({ message: "Unauthorized" });
-        }
-
-        req.user = decoded;
-        next();
-    } catch (err) {
+    const decoded = verifyToken(token);
+    if (!decoded) {
         return res.status(403).json({ message: "Forbidden" });
     }
+
+    req.user = decoded;
+    next();
 };
 
 

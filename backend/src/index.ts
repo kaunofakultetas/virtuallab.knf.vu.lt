@@ -11,7 +11,8 @@
 //    /metrics          — metricsRouter (Prometheus scrape)
 //    /auth             — authRouter
 //    /templates        — templatesRouter
-//    /instances        — instancesRouter
+//    /instances        — instancesRouter, sessionsRouter
+//    ws /instances/:id/console/:sid — sessions.ts (upgrade)
 //    /guacamole        — guacamoleRouter
 //    /metadata         — metadataRouter
 //    /lab-profiles     — labProfilesRouter
@@ -33,10 +34,12 @@ import { logger } from "@/utils/logger";
 import { metadata } from "@/utils/metadata";
 import { initSaml } from "@/utils/saml";
 import { pollMetrics } from "@/utils/metrics-poller";
+import { attachSessions, endAllSessions } from "@/sessions";
 
 // Routers, one per mount point above
 import { authRouter } from "@/routes/auth.route";
 import { instancesRouter } from "@/routes/instances.route";
+import { sessionsRouter } from "@/routes/sessions.route";
 import { templatesRouter } from "@/routes/templates.route";
 import { guacamoleRouter } from "@/routes/guacamole.route";
 import { metadataRouter } from "@/routes/metadata.route";
@@ -88,6 +91,7 @@ app.get("/health", (req: Request, res: Response) => {
 app.use("/metrics", metricsRouter);
 app.use("/auth", authRouter);
 app.use("/templates", templatesRouter);
+app.use("/instances", sessionsRouter);
 app.use("/instances", instancesRouter);
 app.use("/guacamole", guacamoleRouter);
 app.use("/metadata", metadataRouter);
@@ -132,7 +136,9 @@ const shutdown = async (signal: string) => {
     forceTimeout.unref();
 
     try {
-        // 1. Stop accepting new HTTP connections, wait for in-flight to finish
+        // 1. Stop accepting new HTTP connections, wait for in-flight to finish.
+        //    Console websockets never finish by themselves, so they go first.
+        endAllSessions();
         if (server) {
             await new Promise<void>((resolve, reject) => {
                 server!.close((err) => (err ? reject(err) : resolve()));
@@ -316,6 +322,7 @@ async function bootstrap() {
         server = app.listen(port, "0.0.0.0", () => {
             logger.info(`Server is running on http://0.0.0.0:${port}`);
         });
+        attachSessions(server);
     } catch (err) {
         logger.error(err, "Error setting up database schema");
         scheduler.stop();

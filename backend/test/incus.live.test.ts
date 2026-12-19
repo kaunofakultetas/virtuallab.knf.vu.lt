@@ -16,7 +16,9 @@ import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { once } from "node:events";
 import test from "node:test";
+import WebSocket from "ws";
 import { IncusClient, IncusError, vmConfig } from "../src/incus";
 
 const skip = process.env.INCUS_URL ? false : "INCUS_URL is not set";
@@ -49,6 +51,35 @@ test("a VM's whole life on a real Incus", { skip, timeout: 600_000 }, async () =
         const inst = await raw("GET", `/1.0/instances/${vm.name}`);
         assert.equal(inst.config["volatile.eth0.host_name"], vm.tap);
         assert.deepEqual(inst.devices.eth0, { type: "nic", nictype: "p2p", host_name: vm.tap, hwaddr: vm.mac, mtu: "1500" });
+
+        // The serial console: raw bytes; a return brings the login prompt.
+        const serial = await c.openConsole(vm.name, "console");
+        const control = c.websocket(serial.op, serial.control);
+        const data = c.websocket(serial.op, serial.data);
+        await Promise.all([once(control, "open"), once(data, "open")]);
+        const bytes: Buffer[] = [];
+        data.on("message", (d) => bytes.push(d as Buffer));
+        for (let i = 0; i < 60 && !/login:/.test(Buffer.concat(bytes).toString()); i++) {
+            data.send(Buffer.from("\r"));
+            await new Promise((r) => setTimeout(r, 1000));
+        }
+        console.log("serial said:", JSON.stringify(Buffer.concat(bytes).toString().slice(-200)));
+        assert.match(Buffer.concat(bytes).toString(), /login:/);
+        control.close();
+        await once(data, "close"); // closing the control ends the session
+
+        // The screen: every SPICE channel is a socket on the same secret, and
+        // a second screen session (another tab) opens beside the first. What
+        // SPICE then does with two viewers is checked in a browser.
+        const vga = await c.openConsole(vm.name, "vga");
+        const vgaControl = c.websocket(vga.op, vga.control);
+        const channels = [c.websocket(vga.op, vga.data), c.websocket(vga.op, vga.data)];
+        await Promise.all([vgaControl, ...channels].map((w) => once(w, "open")));
+        const second = await c.openConsole(vm.name, "vga");
+        const secondSockets = [c.websocket(second.op, second.control), c.websocket(second.op, second.data)];
+        await Promise.all(secondSockets.map((w) => once(w, "open")));
+        assert.ok(channels.every((w) => w.readyState === WebSocket.OPEN));
+        for (const w of [vgaControl, ...channels, ...secondSockets]) w.terminate();
 
         await c.setState(vm.name, "restart", true);
         await c.setState(vm.name, "stop", true);
@@ -93,6 +124,8 @@ test("a server certificate that is not the pinned one is refused", { skip }, asy
     });
     try {
         await assert.rejects(c.info());
+        const ws = c.websocket("/1.0/operations/none", "secret");
+        await assert.rejects(once(ws, "open")); // untrusted before the pin is even compared
     } finally {
         await c.close();
     }

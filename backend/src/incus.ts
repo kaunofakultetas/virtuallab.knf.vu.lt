@@ -18,18 +18,22 @@
 //
 //    incus()               — the shared client (INCUS_URL + INCUS_CERT_DIR)
 //    info / listImages / listInstances / createVm / setState / getState / deleteVm
+//    openConsole / websocket — a VM's screen (SPICE) or serial console
 //    vmConfig              — a template + image + password to instance config
 //
 //  Used by:
 //    - controllers/instances.controller.ts — the VM lifecycle
 //    - routes/templates.route.ts — image validation
 //    - utils/metrics-poller.ts — incus_* gauges
+//    - sessions.ts — console websockets
 // -----------------------------------------------------------
 
 import { X509Certificate } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { ConnectionOptions } from "node:tls";
 import { Agent, fetch } from "undici";
+import WebSocket from "ws";
 import { incusApiErrorsTotal } from "@/utils/metrics";
 
 export class IncusError extends Error {
@@ -94,22 +98,22 @@ type Envelope = {
 export class IncusClient {
     private readonly agent: Agent;
     private readonly project: string;
+    private readonly tls: ConnectionOptions;
 
     constructor(private readonly cfg: IncusConfig) {
         const pin = new X509Certificate(cfg.serverCert).fingerprint256;
         this.project = cfg.project ?? "lab";
-        this.agent = new Agent({
-            connect: {
-                cert: cfg.cert,
-                key: cfg.key,
-                // The pinned certificate is the only trust anchor. Its names are
-                // the host's, not the address the backend uses, so the name check
-                // is replaced by comparing fingerprints.
-                ca: cfg.serverCert,
-                checkServerIdentity: (_host, peer) =>
-                    peer.fingerprint256 === pin ? undefined : new Error("incus: server certificate does not match the pinned one"),
-            },
-        });
+        this.tls = {
+            cert: cfg.cert,
+            key: cfg.key,
+            // The pinned certificate is the only trust anchor. Its names are
+            // the host's, not the address the backend uses, so the name check
+            // is replaced by comparing fingerprints.
+            ca: cfg.serverCert,
+            checkServerIdentity: (_host, peer) =>
+                peer.fingerprint256 === pin ? undefined : new Error("incus: server certificate does not match the pinned one"),
+        };
+        this.agent = new Agent({ connect: this.tls });
     }
 
     static fromEnv(): IncusClient {
@@ -254,6 +258,34 @@ export class IncusClient {
             if (err instanceof IncusError && err.status === 404) return;
             throw err;
         }
+    }
+
+    // Opens a console session: "vga" is the VM's screen as raw SPICE,
+    // "console" its serial port as raw bytes. force takes the console over
+    // from any session already attached (Incus refuses a second one). The
+    // operation lives as long as its control socket stays open.
+    async openConsole(name: string, type: "vga" | "console"): Promise<{ op: string; data: string; control: string }> {
+        const env = await this.raw("POST", `/1.0/instances/${encodeURIComponent(name)}/console`, {
+            type, width: 0, height: 0, force: true,
+        });
+        const fds = (env.metadata as { metadata?: { fds?: Record<string, string> } })?.metadata?.fds;
+        if (env.type !== "async" || !env.operation || !fds?.["0"] || !fds.control) {
+            throw new IncusError(500, "console: no websocket secrets in the response");
+        }
+        return { op: env.operation, data: fds["0"], control: fds.control };
+    }
+
+    // A websocket to an operation (op is its /1.0/operations/<id> path). Incus
+    // only accepts it from the certificate that started the operation, so the
+    // browser can never connect itself. A VGA session takes one socket per
+    // SPICE channel, all with the data secret.
+    websocket(op: string, secret: string): WebSocket {
+        const url = new URL(`${op}/websocket`, this.cfg.url);
+        url.protocol = url.protocol === "http:" ? "ws:" : "wss:";
+        url.searchParams.set("secret", secret);
+        url.searchParams.set("project", this.project);
+        // ws hands these to tls.connect; its typings narrow checkServerIdentity.
+        return new WebSocket(url, { ...this.tls, maxPayload: 1 << 20 } as WebSocket.ClientOptions);
     }
 }
 
