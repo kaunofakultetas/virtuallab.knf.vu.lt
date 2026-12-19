@@ -42,3 +42,6 @@ __pycache__/
 
 # Slop
 .claude
+
+# graphify knowledge-graph output (regenerate with /graphify)
+graphify-out/
