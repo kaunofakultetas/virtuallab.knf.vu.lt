@@ -4,10 +4,17 @@ package nstest
 // labnet forwards to, and, for the egress proxy, web servers.
 
 import (
+	"bufio"
+	"context"
+	"crypto/sha256"
+	"crypto/tls"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"io"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -217,5 +224,158 @@ func expectResolves(t *testing.T, vm *VM, name string, tcp bool, want ...string)
 	}
 	if m.Header.RCode != dnsmessage.RCodeSuccess || strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Fatalf("%s: rcode %v, answers %v, want %v", name, m.Header.RCode, got, want)
+	}
+}
+
+// ---- web ---------------------------------------------------------------------
+
+// HTTP on :80 and HTTPS on :443 in the internet namespace. "/" echoes the
+// Host and the TLS server name it saw, "/sum" returns the SHA-256 of a POST
+// body, "/big" sends bigBody. accepts counts connections that reached it.
+type fakeWeb struct {
+	accepts atomic.Int64
+	open    atomic.Int64 // connections currently open
+}
+
+const bigBody = 4 << 20
+
+type countingListener struct {
+	net.Listener
+	n *atomic.Int64
+}
+
+func (l countingListener) Accept() (net.Conn, error) {
+	c, err := l.Listener.Accept()
+	if err == nil {
+		l.n.Add(1)
+	}
+	return c, err
+}
+
+func (e *Env) startWeb() *fakeWeb {
+	e.t.Helper()
+	w := &fakeWeb{}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/", func(rw http.ResponseWriter, r *http.Request) {
+		sni := ""
+		if r.TLS != nil {
+			sni = r.TLS.ServerName
+		}
+		fmt.Fprintf(rw, "host=%s sni=%s", r.Host, sni)
+	})
+	mux.HandleFunc("/sum", func(rw http.ResponseWriter, r *http.Request) {
+		h := sha256.New()
+		io.Copy(h, r.Body)
+		fmt.Fprintf(rw, "%x", h.Sum(nil))
+	})
+	mux.HandleFunc("/big", func(rw http.ResponseWriter, r *http.Request) {
+		rw.Write(bigPayload())
+	})
+	for _, port := range []string{"80", "443"} {
+		var ln net.Listener
+		if err := e.Inet.Do(func() (err error) { ln, err = net.Listen("tcp4", "0.0.0.0:"+port); return }); err != nil {
+			e.t.Fatal(err)
+		}
+		srv := httptest.NewUnstartedServer(mux)
+		srv.Listener.Close()
+		srv.Listener = countingListener{ln, &w.accepts}
+		srv.Config.ConnState = func(_ net.Conn, s http.ConnState) {
+			switch s {
+			case http.StateNew:
+				w.open.Add(1)
+			case http.StateClosed, http.StateHijacked:
+				w.open.Add(-1)
+			}
+		}
+		if port == "443" {
+			srv.StartTLS()
+		} else {
+			srv.Start()
+		}
+		e.t.Cleanup(srv.Close)
+	}
+	return w
+}
+
+func bigPayload() []byte {
+	b := make([]byte, bigBody)
+	for i := range b {
+		b[i] = byte(i * 31)
+	}
+	return b
+}
+
+// An HTTP client whose connections start in vm and all go to ip, whatever
+// the URL says: the URL's host becomes the Host header and the TLS server
+// name, as a browser would send them.
+func vmClient(vm *VM, ip net.IP, timeout time.Duration) *http.Client {
+	return &http.Client{Timeout: timeout, Transport: &http.Transport{
+		DialContext: func(ctx context.Context, _, addr string) (net.Conn, error) {
+			_, port, _ := net.SplitHostPort(addr)
+			var c net.Conn
+			err := vm.Do(func() (err error) {
+				c, err = (&net.Dialer{}).DialContext(ctx, "tcp4", net.JoinHostPort(ip.String(), port))
+				return err
+			})
+			return c, err
+		},
+		TLSClientConfig:   &tls.Config{InsecureSkipVerify: true},
+		DisableKeepAlives: true,
+	}}
+}
+
+// A GET that must return 200 with a body containing want.
+func webProbe(vm *VM, ip net.IP, url, want string) func(time.Duration) error {
+	return func(timeout time.Duration) error {
+		resp, err := vmClient(vm, ip, timeout).Get(url)
+		if err != nil {
+			return err
+		}
+		defer resp.Body.Close()
+		body, err := io.ReadAll(resp.Body)
+		if err != nil {
+			return err
+		}
+		if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), want) {
+			return fmt.Errorf("%s: %d %q", url, resp.StatusCode, body)
+		}
+		return nil
+	}
+}
+
+// Writes raw bytes to ip:port from vm and requires an HTTP 200 back.
+func rawWebProbe(vm *VM, ip net.IP, port int, raw string) func(time.Duration) error {
+	return func(timeout time.Duration) error {
+		c, err := dialTCP(vm, ip, port, 0, timeout)
+		if err != nil {
+			return err
+		}
+		defer c.Close()
+		c.SetDeadline(time.Now().Add(timeout))
+		if _, err := io.WriteString(c, raw); err != nil {
+			return err
+		}
+		line, err := bufio.NewReader(c).ReadString('\n')
+		if err != nil {
+			return err
+		}
+		if !strings.HasPrefix(line, "HTTP/1.1 200") {
+			return fmt.Errorf("got %q", line)
+		}
+		return nil
+	}
+}
+
+// A TLS handshake to ip:443 from vm with the given server name ("" sends
+// none) that must complete.
+func tlsProbe(vm *VM, ip net.IP, sni string) func(time.Duration) error {
+	return func(timeout time.Duration) error {
+		c, err := dialTCP(vm, ip, 443, 0, timeout)
+		if err != nil {
+			return err
+		}
+		defer c.Close()
+		c.SetDeadline(time.Now().Add(timeout))
+		return tls.Client(c, &tls.Config{ServerName: sni, InsecureSkipVerify: true}).Handshake()
 	}
 }

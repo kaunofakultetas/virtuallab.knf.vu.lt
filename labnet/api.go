@@ -62,6 +62,7 @@ func (d *daemon) putPolicy(w http.ResponseWriter, r *http.Request) {
 	}
 	d.log.Info("policy live", "revision", p.Revision, "generation", p.Generation, "groups", len(p.Groups), "vms", len(p.ByTap))
 	d.kickAttach()
+	d.recheck(p)
 	writeJSON(w, http.StatusOK, map[string]any{"revision": p.Revision, "generation": p.Generation})
 }
 

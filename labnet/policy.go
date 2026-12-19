@@ -266,6 +266,14 @@ func parseVM(g *Group, w wireVM) (*VM, error) {
 	return vm, nil
 }
 
+// The VM with this address, or nil; safe on a nil policy.
+func (p *Policy) vmAt(ip [4]byte) *VM {
+	if p == nil {
+		return nil
+	}
+	return p.ByIP[ip]
+}
+
 func (vm *VM) hasPort(port uint16) bool {
 	for _, p := range vm.Ports {
 		if p == port {

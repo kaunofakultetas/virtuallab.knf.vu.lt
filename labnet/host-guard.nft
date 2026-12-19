@@ -14,6 +14,8 @@
 #     itself never opens a connection into it, and lab addresses never leave
 #     through any other interface (no leak while labnet is stopped).
 #   - Traffic into the lab is masqueraded to the Access address 10.200.255.2.
+#   - The egress proxy's own connections (socket mark 0x6c6e) never reach a
+#     private, management, campus or host-local address.
 #
 # The lab-access Docker network must be created with
 # com.docker.network.bridge.name=br-lab-access so the names below match.
@@ -45,6 +47,11 @@ table inet labnet_guard {
 		type filter hook output priority -150; policy accept;
 		oifname "labnet-access" ct state new drop
 		ip daddr 10.200.0.0/16 oifname != "labnet-access" drop
+		# The egress proxy marks the connections it dials for VMs (0x6c6e).
+		# They only ever go to public addresses that are not the host's own,
+		# whatever labnet's own check says. Rejected, so the dial fails fast.
+		meta mark 0x6c6e ip daddr { 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16, 224.0.0.0/4, 240.0.0.0/4 } reject
+		meta mark 0x6c6e fib daddr type local reject
 	}
 
 	chain postrouting {

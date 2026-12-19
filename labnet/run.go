@@ -47,6 +47,11 @@ type daemon struct {
 	// logged once rather than every poll.
 	refused     map[string]int
 	dnsInflight atomic.Int32
+
+	ctx        context.Context // cancelled when labnet stops
+	stack      *netstack       // the egress proxy's TCP stack
+	resolver   *net.Resolver   // the proxy's own lookups, through UpstreamDNS
+	proxyConns atomic.Int32
 }
 
 // Runs labnet until ctx is cancelled. The order matters: the saved policy is
@@ -64,6 +69,19 @@ func Run(ctx context.Context, cfg Config) error {
 	}
 	d := &daemon{cfg: cfg, log: cfg.Log, store: store{path: cfg.State}, kick: make(chan struct{}, 1), refused: map[string]int{}}
 	d.ports.Store(&map[string]*port{})
+	d.ctx = ctx
+	up := cfg.UpstreamDNS.String()
+	d.resolver = &net.Resolver{PreferGo: true, Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
+		var dl net.Dialer
+		return dl.DialContext(ctx, network, up)
+	}}
+	stack, err := newNetstack(d.accept)
+	if err != nil {
+		return err
+	}
+	d.stack = stack
+	d.wg.Add(1)
+	go d.deliverLoop(ctx)
 	if err := d.store.load(); err != nil {
 		d.log.Error("saved policy rejected, forwarding nothing until the backend pushes one", "err", err)
 	} else if p := d.store.cur.Load(); p != nil {
@@ -72,6 +90,8 @@ func Run(ctx context.Context, cfg Config) error {
 
 	access, err := openAccess()
 	if err != nil {
+		stack.close()
+		d.wg.Wait()
 		return err
 	}
 	d.access = access
@@ -81,6 +101,8 @@ func Run(ctx context.Context, cfg Config) error {
 	ln, err := listenUnix(cfg.Socket)
 	if err != nil {
 		access.close()
+		stack.close()
+		d.wg.Wait()
 		return err
 	}
 	srv := &http.Server{Handler: d.handler(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 30 * time.Second}
@@ -102,6 +124,7 @@ func Run(ctx context.Context, cfg Config) error {
 		p.close()
 	}
 	access.close() // removes labnet-access and its route
+	stack.close()
 	d.wg.Wait()
 	if errors.Is(err, http.ErrServerClosed) {
 		err = nil
@@ -194,7 +217,7 @@ func (d *daemon) handle(p *port, buf []byte, n int, vlan bool) {
 		return
 	}
 	if a.Proxy {
-		p.count(LabEgressDenied) // until the egress proxy is wired in
+		d.stack.inject(frame[ethHdrLen:])
 		return
 	}
 	a.Hdr.put(buf[:vnetHdrLen]) // the rebuilt header, never the guest's

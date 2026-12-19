@@ -10,6 +10,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"os"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -32,6 +33,29 @@ type port struct {
 	closing atomic.Bool
 
 	dnsInflight atomic.Int32
+	proxyConns  atomic.Int32
+	proxyMu     sync.Mutex
+	proxied     map[*proxyConn]struct{} // nil once the port is closed
+}
+
+// Registers an open proxied connection; false once the port is closed.
+func (p *port) addProxied(pc *proxyConn) bool {
+	p.proxyMu.Lock()
+	defer p.proxyMu.Unlock()
+	if p.closing.Load() {
+		return false
+	}
+	if p.proxied == nil {
+		p.proxied = map[*proxyConn]struct{}{}
+	}
+	p.proxied[pc] = struct{}{}
+	return true
+}
+
+func (p *port) removeProxied(pc *proxyConn) {
+	p.proxyMu.Lock()
+	delete(p.proxied, pc)
+	p.proxyMu.Unlock()
 }
 
 func (p *port) count(r Reason) { p.drops[r].Add(1) }
@@ -166,7 +190,12 @@ func (p *port) writeReply(frame []byte) {
 // poller's "use of closed file" error is not os.ErrClosed, so the flag, not
 // the error value, is what the reader checks.
 func (p *port) close() {
+	p.proxyMu.Lock()
 	p.closing.Store(true)
+	for pc := range p.proxied {
+		pc.close() // a detached tap keeps no proxied connections
+	}
+	p.proxyMu.Unlock()
 	p.f.Close()
 }
 
