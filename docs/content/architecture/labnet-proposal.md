@@ -224,7 +224,7 @@ source IP rule depends on the profile flag `allow_spoofing`:
 - **On:** frames switched *within the group* may use any host address of the
   group's /24 (never `.0`, `.1` or `.255`). ARP poisoning and man-in-the-middle
   exercises work inside the group. Anything `labnet` answers or routes (the
-  gateway, DHCP, Access, and in stage 2 peering and egress) still needs the VM's
+  gateway, DHCP, DNS, Access, peering and egress) still needs the VM's
   exact address, so a spoofed address never leaves the group and can never take
   over another VM's Access session.
 
@@ -252,8 +252,15 @@ answers for the group's gateway address (`10.200.<slot>.1`):
   the guest agent to report it. The lease is chosen by the port a request
   arrives on, never by the packet; requests for another client's MAC or through
   a relay are ignored. Any DHCP server reply sent *by* a VM is dropped.
-- **DNS**, forwarded to the upstream resolver. Queries to any other resolver are
-  dropped.
+- **DNS**, forwarded to the one upstream resolver (`labnet -dns`), each query
+  over a fresh socket. Any name resolves, as on the V1 Gateway. Zone transfers,
+  `ANY` and HTTPS/SVCB records are refused: the last two carry ECH keys, which
+  would hide the TLS server name from the egress proxy. The EDNS buffer is
+  capped at 1232 bytes, so an answer always fits one frame; a bigger one is
+  truncated and the client retries over TCP, which goes through the egress
+  proxy's stack to the upstream. An upstream that does not answer gets the VM a
+  SERVFAIL. At most 32 queries per VM are in flight. Queries to any other
+  resolver (UDP or TCP 53, TCP 853) are dropped as `external-dns-denied`.
 - **ICMP** to the gateway address, for diagnostics and path-MTU discovery.
 
 Each group only ever sees its own gateway address, so a VM still cannot
@@ -264,6 +271,9 @@ enumerate other groups.
 Traffic to another group's subnet is routed only if the two groups are peered
 in the current snapshot. The check runs on every packet, so removing a peering
 stops the flow on its next packet. No conntrack ordering trick is needed.
+Peering is undirected and covers any protocol and port, as today. It is not
+transitive, the peer's gateway address stays unreachable, and a VM must use
+its own address to reach a peer even in a group that allows spoofing.
 
 ### Egress proxy
 
@@ -287,6 +297,39 @@ UDP 443 (QUIC), other ports to the internet, and anything aimed at
 infrastructure or campus ranges are dropped. Lab traffic is never forwarded at
 the IP layer: the only traffic that leaves is connections `labnet` opened
 itself.
+
+How it is built (stage 2):
+
+- **Allowlist.** Each group carries its profile's `{domain, include_subdomains}`
+  entries, matched like Squid's `dstdomain`: an entry matches itself, and with
+  subdomains every name ending in `.entry`. Names are compared lower-case on
+  dot boundaries, so `evilexample.com` never matches `example.com`. An empty list
+  means no web access.
+- **Finding the name.** `crypto/tls` parses the ClientHello and is stopped right
+  after it, before anything is sent back; a hello split over several records
+  works. HTTP takes the `Host` of an origin-form request; absolute-form requests,
+  `CONNECT`, the HTTP/2 preface and duplicate `Host` headers are refused as
+  `no-server-name`. A refused HTTP request gets a short `403`, as from Squid; a
+  refused TLS connection is closed.
+- **Resolving.** The name is resolved once through the upstream resolver. If
+  any address is private, infrastructure, campus or one of the host's own, the
+  name is refused (`private-address`). `labnet` dials an address it checked, at
+  the port the VM used, and checks it once more just before connecting, so a
+  name that changes its answer between lookups cannot redirect the dial.
+- **A second layer.** Every socket the proxy dials carries a mark, and
+  `host-guard.nft` rejects marked connections to the same private ranges and to
+  any of the host's own addresses, whatever `labnet` decided.
+- **Limits.** 64 open connections per VM and 4096 in total; a VM over its limit
+  gets a reset (`over-limit`). Buffers are fixed at 64 to 128 KB per direction.
+- **Revocation.** Every policy push re-checks every open proxied connection,
+  and closes those whose name left the group's allowlist or whose VM left the
+  policy. Squid was restarted for the same effect.
+- **What it cannot see.** Once TLS is up, the proxy cannot see what is said
+  inside it. An allowlisted name on a shared CDN can front other names on that
+  CDN (domain fronting, HTTP/2 connection coalescing), and later requests on a
+  plain HTTP connection reach the same server unchecked. Squid without
+  decryption had the same limit: the allowlist decides which server `labnet`
+  connects to, not what is said to it.
 
 ### Access
 
@@ -375,24 +418,42 @@ same reason.
 
 ### Seeing what happened
 
-`labnet` keeps a small ring buffer of recent decisions per port, and the admin
-UI shows it per VM. It covers traffic between VMs as well as egress:
+`labnet` keeps a small ring buffer of recent decisions per port
+(`GET /ports/{tap}/log`, 256 entries), and the admin UI shows it per VM in
+stage 3. A decision that repeats the previous one only raises its count, so a
+flood cannot push the history out. It covers traffic between VMs as well as
+egress:
 
 - drops, with the reason: `example.com not on allowlist`, `QUIC`,
   `cross-group, no peering`, `same group, allow_same_group off`, `rate limit`
-- a summary of allowed flows between VMs: which VM talked to which, on which
-  port, and how much
+- a summary of the flows a VM started: to which address, protocol and port,
+  how often and when. It is updated only on a flow's first frame (a SYN, a UDP
+  datagram, an echo request), so the bulk forwarding path is untouched. Byte
+  totals come in stage 3 with the admin view
 
 "Why can my VM not reach X" becomes a lookup instead of a debugging session. A
 per-port packet capture endpoint, admin only, covers the cases the summary does
-not.
+not; it comes in stage 3 with the admin view. Server names reach the log only
+after they pass the same validation as allowlist entries.
 
 ### Counters
 
 The drop classes keep today's names (`cross-group-denied`, `quic-denied`,
 `external-dns-denied`, `lab-egress-denied`, `proxy-bypass-denied`) and are
 exposed as Prometheus metrics, so dashboards and reports still say which rule
-refused a connection.
+refused a connection. Today they are only nftables rule comments on the
+Gateway; nothing exports or reads them, so only the names carry over.
+
+`labnet` serves them on its Unix socket at `GET /metrics` as
+`labnet_drops_total{port,reason}`, next to `labnet_rx_frames_total`,
+`labnet_tx_frames_total` and `labnet_proxy_connections`. The backend appends
+them to its own token-protected `/metrics` in stage 3, so there is one scrape
+target and no new listener on the host. New reasons cover what the V1 Gateway
+did not count: `domain-denied`, `no-server-name`, `private-address`,
+`upstream-failed`, `dns-denied` and `over-limit`. One difference: a non-web
+connection from a VM to the management network is counted as
+`lab-egress-denied`, where the V1 Gateway's catch-all counted it as
+`cross-group-denied`.
 
 ## How policy reaches labnet
 
@@ -608,8 +669,9 @@ this proposal. Mitigations:
   values is a known crash path (CVE-2024-43897). `labnet` accepts only no GSO
   or TCPv4 GSO, checks the offsets against its own parse, enforces a minimum
   segment size, and writes a header it built itself.
-- **Fuzzing.** Go's built-in fuzzer runs on `decide`, and in stage 2 on the
-  ClientHello and DNS parsers.
+- **Fuzzing.** Go's built-in fuzzer runs on `decide`, the DNS query check, and
+  the server-name readers for TLS and HTTP. The ClientHello parser itself is
+  `crypto/tls`'s, not a hand-written one.
 - **Least privilege.** `labnet` holds only `NET_ADMIN` and `NET_RAW`. The
   backend talks to Incus with a certificate restricted to the `lab` project,
   not through the Incus socket, which would be root on the host. The project
@@ -620,7 +682,11 @@ this proposal. Mitigations:
   `labnet`. Incus has no setting that allows only p2p NICs. See
   [Open questions](#open-questions).
 - **Small dependency set.** `vishvananda/netlink` (tc, links, addresses) in
-  stage 1; gVisor `netstack`, `miekg/dns` and the Prometheus client in stage 2.
+  stage 1; gVisor `netstack` in stage 2, pinned to a commit of its generated
+  `go` branch (tagged versions do not build without Bazel; CI checks the pin),
+  which needs Go 1.27.3. DNS uses `x/net`'s `dnsmessage`, already a dependency,
+  and the metrics are written by hand, so neither `miekg/dns` nor the Prometheus
+  client is needed.
   DHCP is written by hand: a pool-less server keyed by port is about 150 lines,
   and the rules above leave nothing a general library would add. Tests also use
   `vishvananda/netns` and an independent DHCP client, `insomniacslk/dhcp`.
@@ -665,7 +731,7 @@ current one keeps running until the switch.
 | --- | --- | --- | --- |
 | **0. Prove the unknowns** (done 2026-12-19: go, see [Stage 0 results](#stage-0-results)) | A throwaway Debian + Incus VM. A 100-line spike that forwards frames between two VM taps with `AF_PACKET`, measured with `iperf`. Export one Kali and one Windows template and boot them with `legacy-bios`. Check cloud-init on both, and one e1000 template | Every stage 0 belief has an answer, and throughput is known. Go or no-go | A scratch VM |
 | **1. `labnet` switch** (done 2026-12-19) | CI workflow. Port table, within-group switching, ARP, DHCP, the Access path, the policy API with its saved snapshot, per-tap rate limits. Namespace test suite | The suite passes for same-group, cross-group, spoofing and Access rows | Laptop and CI only |
-| **2. `labnet` egress** | DNS, the egress proxy, peering, drop counters, the per-port decision log, fuzzing | The suite covers every row of the isolation table | Laptop and CI only |
+| **2. `labnet` egress** (done 2026-12-19) | DNS, the egress proxy, peering, drop counters, the per-port decision log, fuzzing | The suite covers every row of the isolation table | Laptop and CI only |
 | **3. Backend** | Incus client in place of the Proxmox client. MAC and address allocation. Snapshot push. Schema changes. Template form lists Incus images. Per-VM traffic view in the admin UI. Delete the mode switch. The stage 3 items from [Improvements bundled with V2](#improvements-bundled-with-v2) | Backend tests pass against a local Incus | The repository |
 | **4. Installer** | `install.sh`, the single Compose stack with `labnet` and `vm-web-proxy`, `import-template.sh`, `backup.sh` with its nightly timer, restore | A fresh VM goes from nothing to a student opening a remote desktop with one command | A scratch VM |
 | **5. Development host** | Rebuild `172.16.0.34` with the installer. Import all templates. Run the isolation matrix on real VMs. Soak with real use | A week without a network incident. Every template passes its test | Development |
@@ -751,9 +817,10 @@ Other findings, for stage 4 and the template migration:
   host's uplink. Options: a profile-only NIC the backend cannot change, an
   Incus patch that adds a p2p-only restriction, or a check in the backend's Incus
   client (which only helps until the backend is compromised).
-- **Should DNS follow the allowlist?** Today any name resolves. Answering only
-  allowlisted names would close DNS as a tunnelling channel, but would break
-  tools that resolve names they never connect to.
+- **Should DNS follow the allowlist?** Decided in stage 2: no. Any name
+  resolves, as today, because lab tools resolve names they never connect to.
+  DNS stays a possible tunnelling channel through the campus resolver, as it is
+  today.
 - **Address assignment.** Should a VM's address be derived (slot plus
   sequence), or picked as the lowest free address in the group and stored?
 - **More than one host.** Everything here assumes one machine, as today. A
