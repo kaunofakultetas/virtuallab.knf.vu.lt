@@ -1,0 +1,15 @@
+# The nightly backup (scripts/backup.sh): the database, .env and the template
+# images, under _DATA/backups. Installed by install.sh, which writes the
+# repository's path into WorkingDirectory.
+
+[Unit]
+Description=Virtual lab backup
+Requires=docker.service
+After=docker.service incus.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/srv/virtual-lab
+ExecStart=/srv/virtual-lab/scripts/backup.sh
+Nice=10
+IOSchedulingClass=idle

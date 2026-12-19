@@ -97,7 +97,8 @@ else
 		fail "untracked files must be committed or ignored before deployment"
 fi
 
-mkdir -p "$BACKUP_DIR" ./_DATA/postgres ./_LOGS
+install -d -m 0700 "$BACKUP_DIR"   # the dumps hold every account's hash
+mkdir -p ./_DATA/postgres ./_LOGS
 touch ./_LOGS/access.log
 
 log "Validating Compose configuration for revision $GIT_SHA"
@@ -107,8 +108,11 @@ log "Starting PostgreSQL for backup and schema validation"
 VIRTUAL_LAB_IMAGE_TAG="$IMAGE_TAG" "${COMPOSE[@]}" up -d --wait virtual-lab-postgres
 
 log "Backing up PostgreSQL to $BACKUP_FILE"
-VIRTUAL_LAB_IMAGE_TAG="$IMAGE_TAG" "${COMPOSE[@]}" exec -T virtual-lab-postgres \
-	sh -c 'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB"' | gzip > "$BACKUP_FILE"
+(
+	umask 077
+	VIRTUAL_LAB_IMAGE_TAG="$IMAGE_TAG" "${COMPOSE[@]}" exec -T virtual-lab-postgres \
+		sh -c 'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB"' | gzip > "$BACKUP_FILE"
+)
 
 log "Building immutable application images with tag $IMAGE_TAG"
 VIRTUAL_LAB_IMAGE_TAG="$IMAGE_TAG" "${COMPOSE[@]}" build --pull virtual-lab-backend virtual-lab-endpoint virtual-lab-ssh-bridge

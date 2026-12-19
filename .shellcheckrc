@@ -1,0 +1,7 @@
+# Shared by CI's shell job and editors.
+# SC2016: '$VAR' in single quotes is deliberate wherever it is expanded by the
+#         shell inside a container (docker compose exec ... sh -c '...').
+# SC1091: /etc/os-release is the host's, not part of this repository.
+# SC2155: readonly X="$(...)" at the top of a script, where a failure would
+#         already have stopped it under set -e.
+disable=SC2016,SC1091,SC2155

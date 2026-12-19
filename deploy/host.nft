@@ -1,10 +1,17 @@
 #!/usr/sbin/nft -f
 #
-# The host's own rule beside labnet's host-guard.nft: the Incus API, on the
-# dummy address 10.10.13.1 (lab-api), answers only the host itself and the
-# stack's exit container, which reaches it over the Compose network
-# "external" (bridge br-vl-external). Nothing on the campus side does, even
-# a neighbour that routes 10.10.13.1 to this host.
+# The host's own rules beside labnet's host-guard.nft:
+#
+#   - The Incus API, on the dummy address 10.10.13.1 (lab-api), answers only
+#     the host itself and the stack's exit container, which reaches it over
+#     the Compose network "external" (bridge br-vl-external). Nothing on the
+#     campus side does, even a neighbour that routes 10.10.13.1 here.
+#   - From outside, only the ports Docker publishes (DNAT: 80, 443, 8888)
+#     reach the "external" network. Docker 26 leaves the FORWARD policy at
+#     ACCEPT when ip_forward was already on at its start, which it is after
+#     every reboot (90-virtual-lab.conf), so a neighbour routing 10.10.12.0/24
+#     here could otherwise open the exit container, and through it the Incus
+#     API.
 #
 # Loaded at boot by virtual-lab-guard.service; replaces only its own table.
 
@@ -14,5 +21,10 @@ table inet virtuallab_host {
 	chain input {
 		type filter hook input priority -150; policy accept;
 		ip daddr 10.10.13.1 iifname != { "lo", "br-vl-external" } drop
+	}
+
+	chain forward {
+		type filter hook forward priority -150; policy accept;
+		oifname "br-vl-external" iifname != "br-vl-external" ct state new ct status & dnat == 0 drop
 	}
 }

@@ -8,7 +8,7 @@
 
 [Unit]
 Description=labnet, the virtual lab's network
-Requires=virtual-lab-guard.service
+Wants=virtual-lab-guard.service
 After=virtual-lab-guard.service network-online.target
 Wants=network-online.target
 
@@ -27,6 +27,10 @@ RestartSec=1
 Group=labnet
 RuntimeDirectory=labnet
 RuntimeDirectoryMode=0750
+# The backend container bind-mounts /run/labnet: a restart must keep the same
+# directory, or the mount goes stale and policy pushes silently stop. labnet
+# replaces its old socket file itself.
+RuntimeDirectoryPreserve=yes
 StateDirectory=labnet
 StateDirectoryMode=0700
 

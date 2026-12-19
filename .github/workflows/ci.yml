@@ -1,6 +1,7 @@
 # Tests on every push and pull request: labnet (unit tests, fuzz seeds and
 # the namespace isolation suite), the backend (type-check and tests), the SSH
-# bridge (tests) and the frontend (lint and build). Nothing here deploys anything.
+# bridge (tests), the host scripts (shellcheck), the docs (build) and the
+# frontend (lint and build). Nothing here deploys anything.
 
 name: CI
 
@@ -79,6 +80,29 @@ jobs:
           cache-dependency-path: ssh-bridge/package-lock.json
       - run: npm ci --ignore-scripts
       - run: npm test
+
+  shell:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      # Preinstalled on GitHub's Ubuntu runners.
+      - run: shellcheck install.sh runUpdateThisStack.sh scripts/*.sh labnet/spike/scratch-vm.sh
+
+  docs:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: docs
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22 # as endpoint/Dockerfile, which builds the docs
+          cache: npm
+          cache-dependency-path: docs/package-lock.json
+      - run: npm ci
+      # Fails on a broken link, as the endpoint image build does.
+      - run: npm run build
 
   frontend:
     runs-on: ubuntu-24.04

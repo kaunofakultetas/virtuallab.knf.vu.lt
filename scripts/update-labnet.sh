@@ -24,11 +24,22 @@ if cmp -s "$out/labnet" "$TARGET"; then
 	exit 0
 fi
 
+# The old binary comes back if the new one does not start, so the lab keeps
+# its network, and a rerun tries the new one again rather than "unchanged".
+[[ -e "$TARGET" ]] && cp -p "$TARGET" "$TARGET.prev"
 install -m 0755 "$out/labnet" "$TARGET.new"
 mv "$TARGET.new" "$TARGET"
 if systemctl is-enabled --quiet labnet 2>/dev/null; then
 	echo "[labnet] installed a new binary; restarting (lab traffic pauses for about a second)"
-	systemctl restart labnet
+	if ! systemctl restart labnet; then
+		if [[ -e "$TARGET.prev" ]]; then
+			mv "$TARGET.prev" "$TARGET"
+			systemctl restart labnet || true
+			echo "[labnet] ERROR: the new binary did not start; the previous one is back" >&2
+		fi
+		exit 1
+	fi
 else
 	echo "[labnet] installed"
 fi
+rm -f "$TARGET.prev"

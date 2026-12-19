@@ -23,6 +23,8 @@ export default defineConfig({
     reporter: "list",
     use: {
         baseURL: process.env.E2E_BASE_URL,
+        // A test host's endpoint uses Caddy's internal CA (install.sh without --acme-email).
+        ignoreHTTPSErrors: true,
         trace: "retain-on-failure",
         ...devices["Desktop Chrome"],
     },

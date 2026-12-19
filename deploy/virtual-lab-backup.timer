@@ -1,0 +1,12 @@
+# Every night at 03:00; a night the host was off runs at the next boot.
+
+[Unit]
+Description=Nightly virtual lab backup
+
+[Timer]
+OnCalendar=*-*-* 03:00:00
+RandomizedDelaySec=10min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

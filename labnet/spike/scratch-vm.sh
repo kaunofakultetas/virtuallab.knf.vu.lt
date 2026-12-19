@@ -5,6 +5,8 @@
 # every volume lives in libvirt's default pool and `down` removes all of it.
 #
 #   ./labnet/spike/scratch-vm.sh up      create and boot labnet-s0
+#   ./labnet/spike/scratch-vm.sh up --bare   the same, but plain Debian: nothing
+#                                        installed, for testing install.sh from nothing
 #   ./labnet/spike/scratch-vm.sh ssh     shell, or `ssh <command>` with stdin passed through
 #   ./labnet/spike/scratch-vm.sh incus   set Incus up like V2: project "lab", restricted
 #                                        backend certificate, test image (after up)
@@ -40,6 +42,9 @@ user_data() {
 hostname: ${NAME}
 ssh_authorized_keys:
   - $(ssh_key)
+EOF
+    [[ "${1:-}" == --bare ]] && return
+    cat <<EOF
 write_files:
   - path: /etc/modprobe.d/zfs.conf
     content: "options zfs zfs_arc_max=2147483648\n"
@@ -54,6 +59,7 @@ EOF
 }
 
 cmd_up() {
+    [[ $# == 0 || "$1" == --bare ]] || fail "up takes only --bare"
     virsh dominfo "$NAME" >/dev/null 2>&1 && fail "$NAME already exists; run down first"
 
     local dir free
@@ -65,7 +71,7 @@ cmd_up() {
     tmp=$(mktemp -d)
     trap 'rm -rf "$tmp"' EXIT
     curl -fL --progress-bar -o "$tmp/base.qcow2" "$IMAGE_URL"
-    user_data >"$tmp/user-data"
+    user_data "$@" >"$tmp/user-data"
 
     # Raw volume of the exact size, then upload: libvirt probes it as qcow2 on refresh.
     virsh vol-create-as "$POOL" "$BASE" "$(stat -c %s "$tmp/base.qcow2")" --format raw >/dev/null
@@ -153,9 +159,9 @@ cmd_down() {
 }
 
 case "${1:-}" in
-    up) cmd_up ;;
+    up) shift; cmd_up "$@" ;;
     ssh) shift; cmd_ssh "$@" ;;
     incus) cmd_incus ;;
     down) cmd_down ;;
-    *) sed -n '3,15p' "$0" >&2; exit 2 ;;
+    *) sed -n '3,17p' "$0" >&2; exit 2 ;;
 esac
