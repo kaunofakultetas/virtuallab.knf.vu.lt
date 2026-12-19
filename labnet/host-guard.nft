@@ -2,7 +2,8 @@
 #
 # labnet host guard. Static: the installer loads this exact file once, and
 # nothing else changes it. labnet decides what reaches the VMs; this file
-# decides what the host itself accepts from the lab.
+# decides what the host itself accepts from the lab. Loaded at boot by
+# deploy/virtual-lab-guard.service, before Docker, Incus and labnet.
 #
 #   - Frames from a VM's tap (lnt-*) never reach the host's network stack.
 #     labnet also drops them with tc at each tap's ingress; this is the
@@ -13,6 +14,8 @@
 #   - Only the lab-access Docker network may send into the lab, the host
 #     itself never opens a connection into it, and lab addresses never leave
 #     through any other interface (no leak while labnet is stopped).
+#   - The lab-access containers reach only the lab: not the internet, not
+#     the campus, not a socket on the host.
 #   - Traffic into the lab is masqueraded to the Access address 10.200.255.2.
 #   - The egress proxy's own connections (socket mark 0x6c6e) never reach a
 #     private, management, campus or host-local address.
@@ -35,12 +38,17 @@ table inet labnet_guard {
 	chain input {
 		type filter hook input priority -150; policy accept;
 		iifname "labnet-access" drop
+		# The lab-access containers (ssh-bridge, vm-web-proxy) open nothing on
+		# the host: they only talk to VMs.
+		iifname "br-lab-access" ct state new drop
 	}
 
 	chain forward {
 		type filter hook forward priority -150; policy accept;
 		oifname "labnet-access" iifname != "br-lab-access" drop
 		ip daddr 10.200.0.0/16 oifname != "labnet-access" drop
+		# ...and reach nothing but the VMs: no internet, no campus.
+		iifname "br-lab-access" oifname != { "labnet-access", "br-lab-access" } drop
 	}
 
 	chain output {

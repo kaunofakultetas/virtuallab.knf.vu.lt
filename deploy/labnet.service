@@ -1,0 +1,46 @@
+# labnet, the lab's network: it switches every VM's tap (lnt-*) in userspace,
+# answers DHCP and DNS, runs the egress proxy and owns labnet-access. A host
+# service rather than a container: it writes /proc/sys, needs /dev/net/tun
+# and the host's network namespace, and must be up before Incus restarts any
+# VM at boot (incus.service waits for it, see incus-after-labnet.conf).
+#
+# Installed by install.sh; the binary by install.sh and runUpdateThisStack.sh.
+
+[Unit]
+Description=labnet, the virtual lab's network
+Requires=virtual-lab-guard.service
+After=virtual-lab-guard.service network-online.target
+Wants=network-online.target
+
+[Service]
+# LABNET_DNS: the upstream resolver, ip:port (written by install.sh).
+EnvironmentFile=/etc/default/labnet
+ExecStart=/usr/local/bin/labnet -api /run/labnet/api.sock -state /var/lib/labnet/policy.json -dns ${LABNET_DNS}
+# The socket appears once labnet forwards, so units after this one start
+# with the lab's network up.
+ExecStartPost=/bin/sh -c 'for i in $(seq 300); do [ -S /run/labnet/api.sock ] && exit 0; sleep 0.1; done; exit 1'
+Restart=always
+RestartSec=1
+
+# The policy socket is root:labnet 0660; the backend container joins the
+# group (LABNET_GID in .env).
+Group=labnet
+RuntimeDirectory=labnet
+RuntimeDirectoryMode=0750
+StateDirectory=labnet
+StateDirectoryMode=0700
+
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+DevicePolicy=closed
+DeviceAllow=/dev/net/tun rw
+RestrictAddressFamilies=AF_UNIX AF_NETLINK AF_PACKET AF_INET AF_INET6
+RestrictNamespaces=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

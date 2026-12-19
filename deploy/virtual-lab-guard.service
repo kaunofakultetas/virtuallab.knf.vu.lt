@@ -1,0 +1,32 @@
+# The host's side of the lab's isolation, loaded at boot before Docker, Incus
+# and labnet, and kept whether or not labnet runs:
+#
+#   - labnet's host-guard.nft (what the host accepts from the lab) and
+#     host.nft (who may reach the Incus API);
+#   - an unreachable route for 10.200.0.0/16, so lab addresses never leave
+#     another way while labnet's own route is absent;
+#   - the dummy interface lab-api with 10.10.13.1, the Incus API's address.
+#
+# Each nft file replaces only its own tables, never the whole ruleset, so
+# Docker's rules are untouched. Installed by install.sh, which copies both
+# files to /etc/virtual-lab/.
+
+[Unit]
+Description=Virtual lab host guard
+DefaultDependencies=no
+After=local-fs.target
+Before=network-pre.target docker.service incus.service labnet.service
+Wants=network-pre.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/nft -f /etc/virtual-lab/host-guard.nft
+ExecStart=/usr/sbin/nft -f /etc/virtual-lab/host.nft
+ExecStart=/usr/sbin/ip route replace unreachable 10.200.0.0/16 metric 4000
+ExecStart=/bin/sh -c 'ip link show lab-api >/dev/null 2>&1 || ip link add lab-api type dummy'
+ExecStart=/usr/sbin/ip addr replace 10.10.13.1/32 dev lab-api
+ExecStart=/usr/sbin/ip link set lab-api up
+
+[Install]
+WantedBy=multi-user.target

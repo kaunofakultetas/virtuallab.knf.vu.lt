@@ -1,0 +1,4 @@
+spike/
+nstest/
+testdata/
+*_test.go

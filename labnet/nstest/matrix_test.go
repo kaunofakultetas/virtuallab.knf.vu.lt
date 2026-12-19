@@ -467,6 +467,53 @@ func TestVMToAccess(t *testing.T) {
 
 var gwMAC6 = [6]byte(gwMAC)
 
+// The containers on lab-access (ssh-bridge, vm-web-proxy) reach the VMs'
+// session ports and nothing else: not the internet, not a socket on the host.
+// The guard does this, not labnet, so the same probes run again without it
+// to show they would otherwise get through.
+func TestAccessContained(t *testing.T) {
+	e := start(t, options{}, standardGroups()...)
+	a := e.VM("a")
+	ln, err := net.Listen("tcp4", "0.0.0.0:2223") // the test runs in the host namespace
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() { io.Copy(c, c); c.Close() }()
+		}
+	}()
+	toHost := func(timeout time.Duration) error {
+		c, err := dialTCP(e.Access, ip("172.30.0.1"), 2223, 0, timeout)
+		if err != nil {
+			return err
+		}
+		defer c.Close()
+		return echo(c, []byte("labnet"), timeout)
+	}
+	toInet := tcpProbe(e.Access, e.Inet, e.Inet.IP, 443, 0)
+
+	e.expectReach(t, "access -> a on the session port", tcpProbe(e.Access, a, a.IP, sessionPort, 0))
+	if toInet(500*time.Millisecond) == nil {
+		t.Fatal("access reached the internet")
+	}
+	if toHost(500*time.Millisecond) == nil {
+		t.Fatal("access reached a socket on the host")
+	}
+
+	if out, err := exec.Command("nft", "delete", "table", "inet", "labnet_guard").CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	t.Cleanup(func() { exec.Command("nft", "-f", "../host-guard.nft").Run() })
+	e.expectReach(t, "access -> the internet, without the guard", toInet)
+	e.expectReach(t, "access -> the host, without the guard", toHost)
+}
+
 // ---- the host ----------------------------------------------------------------
 
 // Nothing from a VM reaches the host's own stack: not ARP, not IPv4 to the

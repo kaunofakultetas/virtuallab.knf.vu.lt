@@ -1,0 +1,18 @@
+#!/usr/sbin/nft -f
+#
+# The host's own rule beside labnet's host-guard.nft: the Incus API, on the
+# dummy address 10.10.13.1 (lab-api), answers only the host itself and the
+# stack's exit container, which reaches it over the Compose network
+# "external" (bridge br-vl-external). Nothing on the campus side does, even
+# a neighbour that routes 10.10.13.1 to this host.
+#
+# Loaded at boot by virtual-lab-guard.service; replaces only its own table.
+
+table inet virtuallab_host
+delete table inet virtuallab_host
+table inet virtuallab_host {
+	chain input {
+		type filter hook input priority -150; policy accept;
+		ip daddr 10.10.13.1 iifname != { "lo", "br-vl-external" } drop
+	}
+}
