@@ -25,6 +25,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"os/exec"
 	"runtime"
@@ -425,6 +426,7 @@ func (e *Env) startLabnet() {
 		RatePPS:      e.opts.ratePPS,
 		PollInterval: 50 * time.Millisecond,
 		AllowVeth:    true,
+		UpstreamDNS:  netip.MustParseAddrPort("198.51.100.2:53"),
 		Log:          slog.New(slog.NewTextHandler(e.logs, nil)),
 	}
 	go func() { done <- labnet.Run(ctx, cfg) }()

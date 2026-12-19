@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"sync"
 	"sync/atomic"
@@ -28,7 +29,10 @@ type Config struct {
 	// Accept veth interfaces as VM ports. Only the namespace test suite
 	// sets this; in production a port must be a TAP.
 	AllowVeth bool
-	Log       *slog.Logger
+	// The resolver every VM's DNS goes to, and the egress proxy's own
+	// lookups. Required.
+	UpstreamDNS netip.AddrPort
+	Log         *slog.Logger
 }
 
 type daemon struct {
@@ -41,7 +45,8 @@ type daemon struct {
 	wg     sync.WaitGroup // readers
 	// Taps that failed verification, by name and ifindex, so a refusal is
 	// logged once rather than every poll.
-	refused map[string]int
+	refused     map[string]int
+	dnsInflight atomic.Int32
 }
 
 // Runs labnet until ctx is cancelled. The order matters: the saved policy is
@@ -53,6 +58,9 @@ func Run(ctx context.Context, cfg Config) error {
 	}
 	if cfg.Log == nil {
 		cfg.Log = slog.Default()
+	}
+	if !cfg.UpstreamDNS.IsValid() {
+		return errors.New("no upstream DNS resolver configured")
 	}
 	d := &daemon{cfg: cfg, log: cfg.Log, store: store{path: cfg.State}, kick: make(chan struct{}, 1), refused: map[string]int{}}
 	d.ports.Store(&map[string]*port{})
@@ -167,7 +175,8 @@ func (d *daemon) handle(p *port, buf []byte, n int, vlan bool) {
 	if p.tun {
 		p.setPeer(frame[6:12])
 	}
-	a := decide(d.store.cur.Load(), p.name, buf[:vnetHdrLen], frame)
+	pol := d.store.cur.Load()
+	a := decide(pol, p.name, buf[:vnetHdrLen], frame)
 	if a.Drop != Forward {
 		p.count(a.Drop)
 		return
@@ -180,8 +189,12 @@ func (d *daemon) handle(p *port, buf []byte, n int, vlan bool) {
 		p.writeReply(a.Reply)
 		return
 	}
-	if a.DNS != nil || a.Proxy {
-		p.count(LabEgressDenied) // until the DNS forwarder and the proxy are wired in
+	if a.DNS != nil {
+		d.dnsQuery(p, pol.ByTap[p.name], append([]byte(nil), a.DNS...))
+		return
+	}
+	if a.Proxy {
+		p.count(LabEgressDenied) // until the egress proxy is wired in
 		return
 	}
 	a.Hdr.put(buf[:vnetHdrLen]) // the rebuilt header, never the guest's

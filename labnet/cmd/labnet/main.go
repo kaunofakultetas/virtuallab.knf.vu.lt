@@ -6,6 +6,7 @@ import (
 	"context"
 	"flag"
 	"log/slog"
+	"net/netip"
 	"os"
 	"os/signal"
 	"syscall"
@@ -18,8 +19,15 @@ func main() {
 	flag.StringVar(&cfg.Socket, "api", "/run/labnet/api.sock", "policy API Unix socket")
 	flag.StringVar(&cfg.State, "state", "/var/lib/labnet/policy.json", "saved policy file")
 	flag.IntVar(&cfg.RatePPS, "pps", 50000, "packets per second per VM port, 0 disables")
+	dns := flag.String("dns", "", "upstream DNS resolver, ip:port (required)")
 	flag.Parse()
 	cfg.Log = slog.New(slog.NewTextHandler(os.Stderr, nil))
+	if up, err := netip.ParseAddrPort(*dns); err == nil && up.Addr().Is4() {
+		cfg.UpstreamDNS = up
+	} else {
+		cfg.Log.Error("-dns needs an IPv4 ip:port", "value", *dns)
+		os.Exit(2)
+	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()

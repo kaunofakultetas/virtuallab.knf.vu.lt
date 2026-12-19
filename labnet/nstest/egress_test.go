@@ -5,8 +5,11 @@ package nstest
 // 198.51.100.2 behind the host's uplink0.
 
 import (
+	"net"
 	"testing"
 	"time"
+
+	"golang.org/x/net/dns/dnsmessage"
 )
 
 func TestEgressDrops(t *testing.T) {
@@ -55,4 +58,76 @@ func TestInternetCannotReachVM(t *testing.T) {
 		t.Fatal("the VM accepted a connection from the internet")
 	case <-time.After(200 * time.Millisecond):
 	}
+}
+
+// ---- DNS -------------------------------------------------------------------
+
+func TestDNS(t *testing.T) {
+	e := start(t, options{}, standardGroups()...)
+	dns := e.startDNS()
+	a := e.VM("a")
+	// Any name resolves, as on the V1 Gateway: the allowlist is not consulted.
+	expectResolves(t, a, "allowed.test.", false, "198.51.100.2")
+	expectResolves(t, a, "other.test.", false, "198.51.100.2")
+	expectResolves(t, a, "mixed.test.", false, "198.51.100.2", "10.0.0.1")
+
+	// Too big for one frame: truncated over UDP.
+	m, err := dnsAsk(a, a.GW, dnsQuery(7, "big.test.", dnsmessage.TypeTXT, 4096), false, 4*time.Second)
+	if err != nil || !m.Header.Truncated || len(m.Answers) != 0 || len(m.Questions) != 1 {
+		t.Fatalf("big.test over UDP: %+v %v", m.Header, err)
+	}
+
+	// Refused without asking the upstream.
+	for _, typ := range []dnsmessage.Type{dnsmessage.TypeALL, dnsmessage.TypeAXFR, dnsmessage.TypeHTTPS, dnsmessage.TypeSVCB} {
+		before, asked := e.drops("lnt-a", "dns-denied"), dns.queries.Load()
+		m, err := dnsAsk(a, a.GW, dnsQuery(9, "allowed.test.", typ, 0), false, 2*time.Second)
+		if err != nil || m.Header.RCode != dnsmessage.RCodeRefused {
+			t.Fatalf("type %v: %+v %v", typ, m.Header, err)
+		}
+		if e.drops("lnt-a", "dns-denied") <= before || dns.queries.Load() != asked {
+			t.Fatalf("type %v: not counted, or reached the upstream", typ)
+		}
+	}
+	e.expectBlocked(t, "not DNS at all", "lnt-a", "dns-denied", func(timeout time.Duration) error {
+		_, err := dnsAsk(a, a.GW, []byte("GET / HTTP/1.0\r\n\r\n"), false, timeout)
+		return err
+	})
+
+	// No answer upstream: SERVFAIL rather than a five-second client timeout.
+	before := e.drops("lnt-a", "upstream-failed")
+	m, err = dnsAsk(a, a.GW, dnsQuery(11, "slow.test.", dnsmessage.TypeA, 0), false, 5*time.Second)
+	if err != nil || m.Header.RCode != dnsmessage.RCodeServerFailure || e.drops("lnt-a", "upstream-failed") <= before {
+		t.Fatalf("slow.test: %+v %v", m.Header, err)
+	}
+
+	// Only a VM's own gateway answers.
+	e.expectBlocked(t, "another group's gateway", "lnt-a", "cross-group-denied", func(timeout time.Duration) error {
+		_, err := dnsAsk(a, net.IPv4(10, 200, 6, 1), dnsQuery(12, "allowed.test.", dnsmessage.TypeA, 0), false, timeout)
+		return err
+	})
+}
+
+// One VM cannot tie up the forwarder: queries in flight are capped per VM.
+func TestDNSInflightLimit(t *testing.T) {
+	e := start(t, options{}, standardGroups()...)
+	e.startDNS()
+	a, b := e.VM("a"), e.VM("b")
+	var c net.Conn
+	if err := a.Do(func() (err error) { c, err = net.Dial("udp4", net.JoinHostPort(a.GW.String(), "53")); return }); err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	before := e.drops("lnt-a", "over-limit")
+	for i := range 40 {
+		c.Write(dnsQuery(uint16(i), "slow.test.", dnsmessage.TypeA, 0))
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for e.drops("lnt-a", "over-limit") < before+8 {
+		if time.Now().After(deadline) {
+			t.Fatalf("over-limit rose by %d, want 8", e.drops("lnt-a", "over-limit")-before)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	// Another VM still gets answers meanwhile.
+	expectResolves(t, b, "allowed.test.", false, "198.51.100.2")
 }

@@ -30,6 +30,8 @@ type port struct {
 	bucket  bucket // touched only by this port's reader
 	dead    atomic.Bool
 	closing atomic.Bool
+
+	dnsInflight atomic.Int32
 }
 
 func (p *port) count(r Reason) { p.drops[r].Add(1) }
