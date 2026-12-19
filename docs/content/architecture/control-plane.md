@@ -7,6 +7,14 @@ description: Desired state, revisions, the two-phase apply with its rollback tim
 
 # How policy is applied
 
+:::note This page describes V1
+It documents the production system that still runs on Proxmox. The V2 branch
+replaces it (see [the labnet proposal](/architecture/labnet-proposal)) and has
+already removed the code it describes: `infra/access`, `infra/gateway`,
+`infra/opentofu`, the network reconciliation in `backend/src/network`, and
+the V1 host scripts. The page is rewritten in stage 7.
+:::
+
 No network configuration on this stack is written by hand. The database is the
 desired state; the backend renders configuration from it, installs that
 configuration over a channel that can do nothing else, and re-checks the result

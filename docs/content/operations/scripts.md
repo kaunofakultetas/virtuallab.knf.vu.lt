@@ -6,6 +6,14 @@ description: What each script in scripts/ does, where it has to run from, and wh
 
 # Operator scripts
 
+:::note This page describes V1
+It documents the production system that still runs on Proxmox. The V2 branch
+replaces it (see [the labnet proposal](/architecture/labnet-proposal)) and has
+already removed the code it describes: `infra/access`, `infra/gateway`,
+`infra/opentofu`, the network reconciliation in `backend/src/network`, and
+the V1 host scripts. The page is rewritten in stage 7.
+:::
+
 The repository ships a small set of operator scripts. The single most common
 mistake is running one in the wrong place, so start with that.
 

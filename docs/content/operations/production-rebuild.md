@@ -6,6 +6,14 @@ description: Rebuilding the production Proxmox host from bare metal through to a
 
 # Production rebuild
 
+:::note This page describes V1
+It documents the production system that still runs on Proxmox. The V2 branch
+replaces it (see [the labnet proposal](/architecture/labnet-proposal)) and has
+already removed the code it describes: `infra/access`, `infra/gateway`,
+`infra/opentofu`, the network reconciliation in `backend/src/network`, and
+the V1 host scripts. The page is rewritten in stage 7.
+:::
+
 Rebuilding the production host from a fresh Proxmox install through to isolated
 lab networking with a measured isolation matrix.
 

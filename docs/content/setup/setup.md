@@ -6,6 +6,14 @@ description: How to set up the project
 
 # Setup
 
+:::note This page describes V1
+It documents the production system that still runs on Proxmox. The V2 branch
+replaces it (see [the labnet proposal](/architecture/labnet-proposal)) and has
+already removed the code it describes: `infra/access`, `infra/gateway`,
+`infra/opentofu`, the network reconciliation in `backend/src/network`, and
+the V1 host scripts. The page is rewritten in stage 7.
+:::
+
 This section will guide you through the process of setting up the project.
 
 ## Prerequisites

@@ -7,6 +7,14 @@ description: The Proxmox host, its three bridges, its three permanent guests, an
 
 # Infrastructure overview
 
+:::note This page describes V1
+It documents the production system that still runs on Proxmox. The V2 branch
+replaces it (see [the labnet proposal](/architecture/labnet-proposal)) and has
+already removed the code it describes: `infra/access`, `infra/gateway`,
+`infra/opentofu`, the network reconciliation in `backend/src/network`, and
+the V1 host scripts. The page is rewritten in stage 7.
+:::
+
 Everything runs on a single Proxmox VE host. The host provides three bridges and
 hosts three permanent guests; everything else — student VMs, their VLANs, their
 subnets — is created and destroyed on demand.
