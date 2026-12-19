@@ -1,6 +1,6 @@
 # Tests on every push and pull request: labnet (unit tests, fuzz seeds and
-# the namespace isolation suite), the backend (type-check and tests) and the
-# frontend (lint and build). Nothing here deploys anything.
+# the namespace isolation suite), the backend (type-check and tests), the SSH
+# bridge (tests) and the frontend (lint and build). Nothing here deploys anything.
 
 name: CI
 
@@ -63,6 +63,21 @@ jobs:
           cache-dependency-path: backend/package-lock.json
       - run: npm ci
       - run: npm run typecheck-scripts # covers src/** and scripts/**
+      - run: npm test
+
+  ssh-bridge:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: ssh-bridge
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 25 # as ssh-bridge/Dockerfile
+          cache: npm
+          cache-dependency-path: ssh-bridge/package-lock.json
+      - run: npm ci --ignore-scripts
       - run: npm test
 
   frontend:
