@@ -210,7 +210,10 @@ test("vmConfig: size from the template, firmware from the image, a cloud-init pa
     assert.equal(legacy["security.secureboot"], "false");
     const [header, body] = legacy["cloud-init.user-data"].split("\n");
     assert.equal(header, "#cloud-config");
-    assert.deepEqual(JSON.parse(body), { user: "user", password: 'p"w\\n#x', chpasswd: { expire: false }, ssh_pwauth: true });
+    assert.deepEqual(JSON.parse(body), {
+        user: "user", password: 'p"w\\n#x', chpasswd: { expire: false }, ssh_pwauth: true,
+        runcmd: [["systemctl", "enable", "--now", "serial-getty@ttyS0.service"]],
+    });
 
     assert.deepEqual(JSON.parse(legacy["cloud-init.network-config"]), {
         version: 2,

@@ -309,7 +309,8 @@ export function incus(): IncusClient {
 }
 
 // Instance config for a VM: the template's size, the image's firmware, a
-// cloud-init user "user" with the VM's own password, and DHCP on the NIC
+// cloud-init user "user" with the VM's own password and a serial login, and
+// DHCP on the NIC
 // with this MAC (labnet answers it). Images saved from Proxmox carry
 // properties.firmware=legacy-bios: they boot SeaBIOS (CSM), which Incus only
 // allows with Secure Boot off. The network-config is explicit because, once
@@ -330,6 +331,9 @@ export function vmConfig(
             password,
             chpasswd: { expire: false },
             ssh_pwauth: true,
+            // A login on the serial port, for the console page's serial view:
+            // images need not have one (Kali did not).
+            runcmd: [["systemctl", "enable", "--now", "serial-getty@ttyS0.service"]],
         }),
         "cloud-init.network-config": JSON.stringify({
             version: 2,
