@@ -1,0 +1,9 @@
+{
+    "name": "virtual-lab-matrix",
+    "private": true,
+    "type": "module",
+    "dependencies": {
+        "pg": "8.20.0",
+        "ssh2": "1.17.0"
+    }
+}

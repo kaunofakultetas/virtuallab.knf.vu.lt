@@ -226,6 +226,28 @@ services:
 
 
 
+    # The isolation matrix on real VMs (scripts/matrix/matrix.mjs), only on
+    # demand: scripts/lab-remote.sh matrix. It reaches the backend and the
+    # database on "isolated", and the VMs' session ports on "lab-access".
+    virtual-lab-matrix:
+        profiles: ["matrix"]
+        build:
+            context: ./scripts/matrix
+        image: virtual-lab-matrix:local
+        env_file: ./.env
+        environment:
+            - DATABASE_URL=postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@virtual-lab-postgres:5432/${POSTGRES_DB:-backend_db}
+            - MATRIX_HOST_IP=${MATRIX_HOST_IP:-}
+        networks:
+            - isolated
+            - lab-access
+    # ------------------------------------------------------------
+    # ------------------------------------------------------------
+    # ------------------------------------------------------------
+
+
+
+
 volumes:
     caddy_data:
     caddy_config:
