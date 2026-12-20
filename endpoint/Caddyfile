@@ -1,3 +1,9 @@
+# A client that sends no SNI (any client of a site addressed by IP, such as a
+# development host) gets the site's own certificate.
+{
+    default_sni {$DOMAIN}
+}
+
 ########################################################
 ##################### NON VU BLOCKER ###################
 ########################################################

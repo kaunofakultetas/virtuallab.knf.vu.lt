@@ -337,7 +337,7 @@ start_stack() {
 	mkdir -p _DATA/postgres _LOGS
 	touch _LOGS/access.log
 	local tag
-	tag="$(docker inspect -f '{{.Config.Image}}' virtual-lab-backend 2>/dev/null | sed -n 's/^virtual-lab-backend://p')"
+	tag="$(docker inspect -f '{{.Config.Image}}' virtual-lab-backend 2>/dev/null | sed -n 's/^virtual-lab-backend://p' || true)"
 	if [[ -n "$tag" && "$tag" != local ]]; then
 		log "stack: keeping the deployed revision ($tag)"
 		VIRTUAL_LAB_IMAGE_TAG="$tag" compose up -d --wait --quiet-pull --no-build
