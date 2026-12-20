@@ -22,6 +22,44 @@ how to run it. Production still runs V1 ([Setup](/setup)) until the cutover.
 - **DNS** for the lab's name pointing at the host, if the certificate comes
   from Let's Encrypt.
 
+## Preparing a Hyper-V VM
+
+Both lab hosts are Hyper-V VMs. For a new one, in Hyper-V Manager and an
+elevated PowerShell on the Hyper-V host:
+
+1. **Create the VM:** Generation 2, **static** memory of 24–32 GiB (dynamic
+   memory and nested virtualization do not mix), 8 virtual processors, one
+   network adapter on the campus vSwitch (MAC address spoofing is not
+   needed), a 64 GB OS disk, and a **second** VHDX of 300 GB or more for the
+   ZFS pool.
+2. **Security:** keep Secure Boot on with the template "Microsoft UEFI
+   Certificate Authority" (Debian's shim is signed with it).
+3. **Nested virtualization**, with the VM off:
+   ```powershell
+   Set-VMProcessor -VMName <vm> -ExposeVirtualizationExtensions $true
+   ```
+4. **Debian 13** from the netinst image: a static campus address, the
+   software selection reduced to "SSH server" and "standard system
+   utilities", and a user `debian`.
+5. **Access**, as root on the new VM:
+   ```bash
+   echo 'debian ALL=(ALL) NOPASSWD:ALL' > /etc/sudoers.d/debian
+   install -d -m 700 -o debian -g debian ~debian/.ssh
+   echo '<the workstation's public key>' >> ~debian/.ssh/authorized_keys
+   chown debian:debian ~debian/.ssh/authorized_keys
+   ```
+
+From the workstation, `scripts/lab-remote.sh` then does the rest; each
+command is one remote action:
+
+```bash
+export LAB_REMOTE_HOST=<the VM's address>
+./scripts/lab-remote.sh clone                 # the repository, at /srv/virtual-lab
+./scripts/lab-remote.sh install --domain $LAB_REMOTE_HOST --pool-disk /dev/sdb --admin <vu id>
+./scripts/lab-remote.sh import-template v2-templates/attacker-kali-template
+./scripts/lab-remote.sh status
+```
+
 ## Install
 
 ```bash
