@@ -9,7 +9,7 @@
 #                                        installed, for testing install.sh from nothing
 #   ./labnet/spike/scratch-vm.sh ssh     shell, or `ssh <command>` with stdin passed through
 #   ./labnet/spike/scratch-vm.sh incus   set Incus up like V2: project "lab", restricted
-#                                        backend certificate, test image (after up)
+#                                        backend certificate, test image and ISO (after up)
 #   ./labnet/spike/scratch-vm.sh down    destroy the VM and every volume
 #
 # Getting the spike in:  tar -c labnet | ./labnet/spike/scratch-vm.sh ssh 'tar -x'
@@ -140,6 +140,12 @@ if [ ! -f client.crt ]; then
 fi
 incus image show t-alpine --project lab >/dev/null 2>&1 </dev/null ||
     incus image copy images:alpine/edge local: --vm --alias t-alpine --target-project lab </dev/null
+# A tiny ISO volume, as scripts/import-iso.sh makes them, for the live test.
+if ! incus storage volume show default t-iso --project lab >/dev/null 2>&1 </dev/null; then
+    mkdir -p /tmp/t-iso && echo test >/tmp/t-iso/README
+    genisoimage -quiet -o /tmp/t-iso.iso /tmp/t-iso
+    incus storage volume import default /tmp/t-iso.iso t-iso --type=iso --project lab </dev/null
+fi
 EOF
     mkdir -p "$STATE/incus"
     "$0" ssh 'sudo cat /root/client.crt' >"$STATE/incus/client.crt"

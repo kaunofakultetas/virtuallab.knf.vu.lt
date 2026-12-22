@@ -8,7 +8,8 @@
 //    ./labnet/spike/scratch-vm.sh incus   # prints both
 //    INCUS_URL=... INCUS_CERT_DIR=... npm test
 //
-//  Needs the image alias t-alpine in project "lab". Never
+//  Needs the image alias t-alpine and the ISO volume t-iso
+//  in project "lab" (scratch-vm.sh incus makes both). Never
 //  runs in CI.
 // -----------------------------------------------------------
 
@@ -128,6 +129,45 @@ test("a server certificate that is not the pinned one is refused", { skip }, asy
         const ws = c.websocket("/1.0/operations/none", "secret");
         await assert.rejects(once(ws, "open")); // untrusted before the pin is even compared
     } finally {
+        await c.close();
+    }
+});
+
+// Building templates on the host (Instances.createFromIso, saveAsTemplate):
+// what the backend's restricted certificate may do in project "lab".
+test("an empty VM booting an ISO, and a VM published as an image", { skip, timeout: 900_000 }, async () => {
+    const c = IncusClient.fromEnv();
+    const raw = (c as unknown as { request: (m: string, p: string, b?: unknown) => Promise<any> }).request.bind(c);
+    const id = randomBytes(3).toString("hex");
+    const iso = { name: `lab-i${id}`, tap: `lnt-i${id}`, mac: `02:00:0a:c8:fd:${id.slice(0, 2)}` };
+    const src = { name: `lab-p${id}`, tap: `lnt-p${id}`, mac: `02:00:0a:c8:fc:${id.slice(0, 2)}` };
+    const copy = { name: `lab-c${id}`, tap: `lnt-c${id}`, mac: `02:00:0a:c8:fb:${id.slice(0, 2)}` };
+    const alias = `t-pub-${id}`;
+    try {
+        assert.ok((await c.listIsos()).some((v) => v.name === "t-iso"), "t-iso is listed");
+
+        await c.createEmptyVm({ ...iso, isos: ["t-iso"], diskGiB: 2, config: { "limits.cpu": "1", "limits.memory": "512MiB", "security.secureboot": "false" } });
+        const made = await raw("GET", `/1.0/instances/${iso.name}`);
+        assert.equal(made.devices.root.size, "2GiB");
+        assert.equal(made.devices.root["boot.priority"], "10");
+        assert.deepEqual(made.devices.iso0, { type: "disk", pool: "default", source: "t-iso", "boot.priority": "5" });
+        await c.setState(iso.name, "start"); // a blank disk falls through to the ISO
+        assert.equal((await c.getState(iso.name)).status, "Running");
+        assert.equal((await c.instanceConfig(iso.name))["limits.memory"], "512MiB");
+
+        // Publish a bootable VM and boot a VM from the new image.
+        const config = { ...vmConfig({ cpu: 1, memory_mib: 512 }, { properties: {} }, "pw", src.mac), "security.secureboot": "false" };
+        await c.createVm({ ...src, image: "t-alpine", config });
+        await c.publishImage(src.name, alias, { description: "live test", firmware: "uefi-no-secureboot" });
+        const image = (await c.listImages()).find((i) => i.aliases.some((a) => a.name === alias));
+        assert.equal(image?.properties.firmware, "uefi-no-secureboot");
+        await c.createVm({ ...copy, image: alias, config: { ...config, "security.secureboot": "false" } });
+        await c.setState(copy.name, "start");
+        assert.equal((await c.getState(copy.name)).status, "Running");
+    } finally {
+        for (const vm of [iso, src, copy]) await c.deleteVm(vm.name);
+        const image = (await c.listImages()).find((i) => i.aliases.some((a) => a.name === alias));
+        if (image) await raw("DELETE", `/1.0/images/${image.fingerprint}`);
         await c.close();
     }
 });
