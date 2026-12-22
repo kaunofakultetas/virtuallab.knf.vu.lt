@@ -28,6 +28,9 @@
 //    POST   /instances/:instanceId/renew  — extend runtime
 //    GET    /instances/:instanceId/ip     — the VM's address, as a list
 //    GET    /instances/:instanceId/traffic — labnet's log for its port (admin)
+//    GET    /instances/isos               — installer ISOs on the host (admin)
+//    POST   /instances/from-iso           — an empty VM booting an ISO (admin)
+//    POST   /instances/:instanceId/save-as-template — publish as a template (admin)
 // -----------------------------------------------------------
 
 import {
@@ -36,7 +39,7 @@ import {
     InstanceNotFoundError,
     InstanceQuotaExceededError,
 } from "@/controllers/instances.controller";
-import { IncusError } from "@/incus";
+import { incus, IncusError } from "@/incus";
 import { LabnetUnavailableError, portLog, tapName } from "@/labnet";
 import { LabProfiles } from "@/controllers/lab-profiles.controller";
 import { Templates } from "@/controllers/templates.controller";
@@ -44,8 +47,10 @@ import { isAdmin, isAuthenticated } from "@/middleware/auth.middleware";
 import { validateRequest } from "@/middleware/zod-validation.middleware";
 import { CreateInstanceDTO } from "@/types/instances";
 import {
+    createFromIsoSchema,
     createInstanceSchema,
     instanceIdParamSchema,
+    saveAsTemplateSchema,
     setExpirableSchema,
 } from "@/types/validators/instances.zod";
 import { logger } from "@/utils/logger";
@@ -121,6 +126,98 @@ router.get("/all", isAuthenticated, isAdmin, (req, res) => {
             res.status(500).json({ message: "Internal server error" });
         });
 });
+
+
+
+
+
+
+
+
+// -----------------------------------------------------------
+// GET /instances/isos, POST /instances/from-iso
+// -----------------------------------------------------------
+//
+// Building a template for a new OS: an admin picks an
+// installer ISO that is on the host (scripts/import-iso.sh)
+// and gets an empty VM that boots it, installs through the
+// console, then saves the VM as a template (below). Before
+// /:instanceId, which would otherwise take "isos" as an id.
+//
+// Used by:
+//   - admin/AdminInstances.tsx — the "New VM from ISO" dialog
+// -----------------------------------------------------------
+
+router.get("/isos", isAuthenticated, isAdmin, async (_req, res) => {
+    try {
+        return res.json(await incus().listIsos());
+    } catch (err) {
+        logger.error(err, "Error listing ISOs:");
+        return res.status(502).json({ error: "Could not list the host's ISOs" });
+    }
+});
+
+router.post(
+    "/from-iso",
+    isAuthenticated,
+    isAdmin,
+    validateRequest({ body: createFromIsoSchema }),
+    async (req, res) => {
+        const { profile_id, ...spec } = req.body;
+        try {
+            if (!(await LabProfiles.getById(profile_id))) {
+                return res.status(404).json({ error: "Lab profile not found" });
+            }
+            return res.json({ id: await Instances.createFromIso(req.user!.vu_id, spec, profile_id) });
+        } catch (err) {
+            const status = errorStatus(err);
+            if (status >= 500) logger.error(err, "Error creating a VM from an ISO:");
+            return res.status(status).json({
+                error: status === 500 ? "Failed to create the VM" : (err as Error).message,
+            });
+        }
+    },
+);
+
+
+
+
+
+
+
+
+// -----------------------------------------------------------
+// POST /instances/:instanceId/save-as-template
+// -----------------------------------------------------------
+//
+// Stops the VM and publishes its disk as a new image with a
+// template for it (hidden from students, like any new
+// template). Answers 202 once the publish has started: it
+// takes minutes, and the instance's stopped_reason says how
+// it went.
+//
+// Used by:
+//   - admin/AdminInstances.tsx — "Save as template"
+// -----------------------------------------------------------
+
+router.post(
+    "/:instanceId/save-as-template",
+    isAuthenticated,
+    isAdmin,
+    validateRequest({ params: instanceIdParamSchema, body: saveAsTemplateSchema }),
+    async (req, res) => {
+        try {
+            await Instances.saveAsTemplate(parseInt(req.params.instanceId as string, 10), req.body);
+            return res.status(202).json({ message: "Saving as a template" });
+        } catch (err) {
+            const status = errorStatus(err);
+            if (status >= 500) logger.error(err, "Error saving a VM as a template:");
+            return res.status(status).json({
+                error: status === 500 ? "Failed to save the VM as a template" : (err as Error).message,
+            });
+        }
+    },
+);
 
 
 

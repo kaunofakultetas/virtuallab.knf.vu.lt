@@ -18,6 +18,9 @@
 #   install [args...]      sudo ./install.sh args...
 #   deploy                 git pull --ff-only, then ./runUpdateThisStack.sh
 #   import-template <dir>  stream a v2-templates/<name> folder from here and import it
+#   import-iso <file.iso>  stream an installer ISO from here and import it
+#   publish-template <id> <alias>
+#                          stop instance <id> and publish it as a template image
 #   backup                 run scripts/backup.sh now
 #   matrix                 the isolation matrix on real VMs (scripts/matrix)
 #
@@ -33,7 +36,7 @@ readonly USER_="${LAB_REMOTE_USER:-debian}"
 readonly ROOT="${LAB_REMOTE_ROOT:-/srv/virtual-lab}"
 
 fail() { printf 'lab-remote: %s\n' "$*" >&2; exit 1; }
-usage() { sed -n '6,23p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+usage() { sed -n '6,26p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 
 ssh_opts=(-o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=30 -o StrictHostKeyChecking=accept-new)
 [[ -n "${LAB_REMOTE_KEY:-}" ]] && ssh_opts+=(-i "$LAB_REMOTE_KEY" -o IdentitiesOnly=yes)
@@ -173,6 +176,27 @@ $PRELUDE
 EOF
 }
 
+cmd_import_iso() {
+	local file="${1:-}"
+	[[ -f "$file" ]] || fail "import-iso <file.iso>"
+	local name; name="$(basename "$file")"
+	[[ "$name" =~ ^[A-Za-z0-9._-]+\.iso$ ]] || fail "unexpected ISO name: $name"
+	echo "Sending $name ($(du -h "$file" | cut -f1)); a large one takes a while"
+	ssh "${ssh_opts[@]}" "$USER_@$HOST" sudo sh -c "'mkdir -p /srv/templates && cat > /srv/templates/$name'" <"$file"
+	on_host "$name" <<EOF
+$PRELUDE
+./scripts/import-iso.sh "/srv/templates/\$1" </dev/null && rm -f "/srv/templates/\$1"
+EOF
+}
+
+cmd_publish_template() {
+	[[ "${1:-}" =~ ^[0-9]+$ && "${2:-}" =~ ^[a-z0-9][a-z0-9-]*$ ]] || fail "publish-template <instance id> <alias>"
+	on_host "$1" "$2" <<EOF
+$PRELUDE
+./scripts/publish-template.sh "\$1" "\$2" </dev/null
+EOF
+}
+
 cmd_backup() {
 	on_host <<EOF
 $PRELUDE
@@ -197,6 +221,8 @@ case "${1:-}" in
 	install) shift; cmd_install "$@" ;;
 	deploy) cmd_deploy ;;
 	import-template) shift; cmd_import_template "$@" ;;
+	import-iso) shift; cmd_import_iso "$@" ;;
+	publish-template) shift; cmd_publish_template "$@" ;;
 	backup) cmd_backup ;;
 	matrix) cmd_matrix ;;
 	*) usage ;;

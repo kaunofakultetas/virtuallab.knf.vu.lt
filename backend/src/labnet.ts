@@ -188,7 +188,8 @@ export function buildSnapshot(
         if (!group) continue;
         let ports: number[] = [];
         try {
-            ports = sessionPortsForTemplate(vm.connection_type, vm.connection_config);
+            // No template (a VM installed from an ISO): the console only.
+            if (vm.connection_type != null) ports = sessionPortsForTemplate(vm.connection_type, vm.connection_config);
         } catch (err) {
             // One broken template costs its VMs their session, not the whole
             // lab its policy.

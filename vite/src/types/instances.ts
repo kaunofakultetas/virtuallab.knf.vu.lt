@@ -17,7 +17,8 @@ export type VmStatus = "running" | "stopped" | "suspended" | "unknown";
 export interface Instance {
     id: number;
     owner_id: string;
-    template_id: number;
+    // null for a VM installed from an ISO (admin/TemplateBuildDialogs).
+    template_id: number | null;
     name: string;
     status: VmStatus;
     created_at: string;

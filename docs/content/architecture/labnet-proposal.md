@@ -647,6 +647,15 @@ Steps:
 If random VM passwords are extended to Windows, the Windows build images also
 need cloudbase-init with `NoCloudConfigDriveService` and `UserDataPlugin`.
 
+**After the migration** (added 2026-12-22): templates are built on the lab
+host, so Proxmox is not needed for them again. An admin starts from a VM (one
+from an existing template, one from an imported distribution cloud image, or
+an empty one booting an installer ISO from `scripts/import-iso.sh`), prepares
+it, and uses **Save as template**: Incus publishes its disk as a new image,
+marked with the VM's firmware, and the backend creates a hidden template
+(`Instances.saveAsTemplate`; `scripts/publish-template.sh` on the host). See
+[Linux templates](/templates/linux) and [Windows templates](/templates/windows).
+
 ## What changes in the repository
 
 | Goes away | Stays | Changes or is new |

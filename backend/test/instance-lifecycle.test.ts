@@ -23,22 +23,44 @@ import { freshDatabase, noDatabase } from "./pg-helper";
 
 // --- a fake Incus ---------------------------------------------------------------
 
-type Call = { op: string; name: string; config?: Record<string, string>; tap?: string; mac?: string };
+type Call = {
+    op: string; name: string; config?: Record<string, string>; tap?: string; mac?: string;
+    isos?: string[]; diskGiB?: number; alias?: string; properties?: Record<string, string>;
+};
 
-const vms = new Map<string, { status: string }>();
+const vms = new Map<string, { status: string; config?: Record<string, string> }>();
+const published: string[] = [];
 const calls: Call[] = [];
-const fail: { create?: boolean; start?: boolean; delete?: boolean } = {};
+const fail: { create?: boolean; start?: boolean; delete?: boolean; publish?: boolean } = {};
 let createGate: Promise<void> | null = null;
 
 const fakeIncus = {
     async listImages() {
-        return [{ fingerprint: "f", aliases: [{ name: "t-img", description: "" }], properties: { firmware: "legacy-bios" }, size: 1, created_at: "" }];
+        return [
+            { fingerprint: "f", aliases: [{ name: "t-img", description: "" }], properties: { firmware: "legacy-bios" }, size: 1, created_at: "" },
+            ...published.map((name) => ({ fingerprint: name, aliases: [{ name, description: "" }], properties: {}, size: 1, created_at: "" })),
+        ];
+    },
+    async listIsos() {
+        return [{ name: "debian-13" }, { name: "virtio-win" }];
+    },
+    async createEmptyVm(vm: { name: string; tap: string; mac: string; config: Record<string, string>; diskGiB: number; isos: string[] }) {
+        calls.push({ op: "create-empty", name: vm.name, config: vm.config, tap: vm.tap, mac: vm.mac, isos: vm.isos, diskGiB: vm.diskGiB });
+        vms.set(vm.name, { status: "Stopped", config: vm.config });
+    },
+    async instanceConfig(name: string) {
+        return vms.get(name)?.config ?? {};
+    },
+    async publishImage(name: string, alias: string, properties: Record<string, string>) {
+        calls.push({ op: "publish", name, alias, properties });
+        if (fail.publish) throw new Error("publish failed");
+        published.push(alias);
     },
     async createVm(vm: { name: string; image: string; tap: string; mac: string; config: Record<string, string> }) {
         calls.push({ op: "create", name: vm.name, config: vm.config, tap: vm.tap, mac: vm.mac });
         if (createGate) await createGate;
         if (fail.create) throw new Error("create failed");
-        vms.set(vm.name, { status: "Stopped" });
+        vms.set(vm.name, { status: "Stopped", config: vm.config });
     },
     async setState(name: string, action: string) {
         calls.push({ op: action, name });
@@ -122,6 +144,7 @@ after(async () => {
 beforeEach(async () => {
     if (noDatabase) return;
     vms.clear();
+    published.length = 0;
     calls.length = 0;
     Object.keys(fail).forEach((k) => delete fail[k as keyof typeof fail]);
     createGate = null;
@@ -330,5 +353,58 @@ test("a profile's allowed domains stop at labnet's limit, so one profile cannot 
         assert.equal(await count("allowed_web_domains"), MAX_DOMAINS);
     } finally {
         await db.pool.query("DELETE FROM allowed_web_domains WHERE profile_id = $1", [profileId]);
+    }
+});
+
+test("a VM from an ISO: empty, no template, its firmware as asked; a missing ISO reserves nothing", { skip: noDatabase }, async () => {
+    const spec = { name: "win11 build", iso: "debian-13", second_iso: "virtio-win", cpu: 4, memory_mib: 8192, disk_gib: 60, firmware: "uefi-no-secureboot" as const };
+    const id = await Instances.createFromIso("admin", spec, profileId);
+    // (An earlier test's policy change may still push first.)
+    assert.deepEqual(calls.map((c) => c.op).slice(-3), ["create-empty", "labnet", "start"]);
+    const made = calls.find((c) => c.op === "create-empty")!;
+    assert.deepEqual(made.isos, ["debian-13", "virtio-win"]);
+    assert.equal(made.diskGiB, 60);
+    assert.deepEqual(made.config, { "limits.cpu": "4", "limits.memory": "8192MiB", "security.secureboot": "false" });
+    const row = (await db.pool.query("SELECT template_id, name, status, run_until FROM instances WHERE id = $1", [id])).rows[0];
+    assert.deepEqual(row, { template_id: null, name: "win11 build", status: "running", run_until: null });
+    // It is on the network like any VM, with no session ports.
+    assert.deepEqual(JSON.parse(policy!.body).groups[0].vms[0].session_ports, []);
+
+    await assert.rejects(Instances.createFromIso("admin", { ...spec, iso: "nope" }, profileId), /"nope" is not on the host/);
+    assert.equal(await count("instances"), 1);
+});
+
+test("save as template: the VM is stopped and published with its firmware, and a hidden template appears", { skip: noDatabase }, async () => {
+    const reason = async (id: number, pending = /^Saving as template/) => {
+        for (;;) {
+            const r = (await db.pool.query("SELECT status, stopped_reason FROM instances WHERE id = $1", [id])).rows[0];
+            if (!pending.test(r.stopped_reason ?? "")) return r;
+            await new Promise((resolve) => setTimeout(resolve, 10));
+        }
+    };
+    const id = await Instances.createInstance("s1", template, profileId);
+    const name = `lab-${id.toString(36)}`;
+    try {
+        await Instances.saveAsTemplate(id, { alias: "kali-2027", name: "Kali 2027" });
+        assert.deepEqual(await reason(id), { status: "stopped", stopped_reason: "Saved as template Kali 2027" });
+        const publish = calls.find((c) => c.op === "publish")!;
+        assert.deepEqual([publish.name, publish.alias, publish.properties], [name, "kali-2027", { description: "Kali 2027", firmware: "legacy-bios" }]);
+        assert.ok(calls.findIndex((c) => c.op === "stop") < calls.indexOf(publish));
+        // A copy of the source template's settings on the new image, hidden from students.
+        const made = (await db.pool.query(
+            "SELECT image, cpu, memory_mib, connection_type, visible_to_students FROM templates WHERE name = 'Kali 2027'")).rows[0];
+        assert.deepEqual(made, { image: "kali-2027", cpu: 4, memory_mib: 8192, connection_type: "ssh", visible_to_students: false });
+
+        // The alias is taken now, and a bad one never reaches Incus.
+        await assert.rejects(Instances.saveAsTemplate(id, { alias: "kali-2027", name: "again" }), /exists/);
+        await assert.rejects(Instances.saveAsTemplate(id, { alias: "Bad Alias", name: "x" }), /lowercase/);
+
+        // A failed publish says so on the instance and makes no template.
+        fail.publish = true;
+        await Instances.saveAsTemplate(id, { alias: "kali-broken", name: "Broken" });
+        assert.match((await reason(id)).stopped_reason, /^Template save failed: publish failed/);
+        assert.equal((await db.pool.query("SELECT count(*)::int AS n FROM templates WHERE name = 'Broken'")).rows[0].n, 0);
+    } finally {
+        await db.pool.query("DELETE FROM templates WHERE name = 'Kali 2027'");
     }
 });

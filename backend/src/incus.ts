@@ -238,6 +238,61 @@ export class IncusClient {
         }, 600_000);
     }
 
+    // Installer ISOs on the host: custom volumes of content type iso
+    // (scripts/import-iso.sh puts them there).
+    async listIsos(): Promise<{ name: string }[]> {
+        const all = await this.request<{ name: string; content_type: string }[]>(
+            "GET", "/1.0/storage-pools/default/volumes/custom?recursion=1");
+        return all.filter((v) => v.content_type === "iso").map((v) => ({ name: v.name }));
+    }
+
+    // Creates a stopped, empty VM with ISOs attached: for installing an OS by
+    // hand. The root disk boots first: while it is blank the firmware falls
+    // through to the first ISO, and once the installer has put a system on
+    // it, it boots that (an ISO ranked first would boot the installer again).
+    // Further ISOs (Windows' VirtIO drivers) are only attached. Same NIC as
+    // createVm; no cloud-init seed, since nothing in the guest reads one yet.
+    async createEmptyVm(vm: {
+        name: string; tap: string; mac: string; config: Record<string, string>; diskGiB: number; isos: string[];
+    }): Promise<void> {
+        if (!NAME.test(vm.name) || !TAP.test(vm.tap) || !MAC.test(vm.mac)) {
+            throw new Error(`incus: refusing VM ${vm.name} with tap ${vm.tap} and MAC ${vm.mac}`);
+        }
+        const isos = Object.fromEntries(vm.isos.map((source, i) => [
+            `iso${i}`, { type: "disk", pool: "default", source, ...(i === 0 ? { "boot.priority": "5" } : {}) },
+        ]));
+        await this.request("POST", "/1.0/instances", {
+            name: vm.name,
+            type: "virtual-machine",
+            source: { type: "none" },
+            profiles: [],
+            start: false,
+            config: vm.config,
+            devices: {
+                root: { type: "disk", path: "/", pool: "default", size: `${vm.diskGiB}GiB`, "boot.priority": "10" },
+                ...isos,
+                eth0: { type: "nic", nictype: "p2p", host_name: vm.tap, hwaddr: vm.mac, mtu: "1500" },
+            },
+        }, 600_000);
+    }
+
+    // One VM's config (what security.csm says decides a published image's firmware).
+    async instanceConfig(name: string): Promise<Record<string, string>> {
+        return (await this.request<{ config: Record<string, string> }>(
+            "GET", `/1.0/instances/${encodeURIComponent(name)}`)).config;
+    }
+
+    // Publishes a stopped VM's disk as an image under a new alias. Minutes for
+    // a large disk.
+    async publishImage(name: string, alias: string, properties: Record<string, string>): Promise<void> {
+        if (!NAME.test(name)) throw new Error(`incus: refusing to publish ${name}`);
+        await this.request("POST", "/1.0/images", {
+            source: { type: "instance", name },
+            aliases: [{ name: alias }],
+            properties,
+        }, 30 * 60_000);
+    }
+
     // Idempotent: starting a running VM or stopping a stopped one succeeds
     // (Incus refuses both; the session route starts on every connect).
     async setState(name: string, action: "start" | "stop" | "restart", force = false): Promise<void> {
@@ -340,9 +395,23 @@ export function vmConfig(
             ethernets: { lab: { match: { macaddress: mac }, dhcp4: true } },
         }),
     };
-    if (image.properties?.firmware === "legacy-bios") {
-        config["security.csm"] = "true";
-        config["security.secureboot"] = "false";
-    }
-    return config;
+    return { ...config, ...firmwareConfig(image.properties?.firmware) };
+}
+
+// An image's properties.firmware (or an ISO VM's choice) as VM config:
+// "legacy-bios" is SeaBIOS through CSM, which Incus only allows with Secure
+// Boot off; "uefi-no-secureboot" is for systems whose boot loader is not
+// signed; anything else boots Incus's default, UEFI with Secure Boot.
+export function firmwareConfig(firmware: string | undefined): Record<string, string> {
+    if (firmware === "legacy-bios") return { "security.csm": "true", "security.secureboot": "false" };
+    if (firmware === "uefi-no-secureboot") return { "security.secureboot": "false" };
+    return {};
+}
+
+// The reverse, for an image published from a VM: the firmware property that
+// makes VMs from it boot the way this one does (undefined: the default).
+export function firmwareOf(config: Record<string, string>): string | undefined {
+    if (config["security.csm"] === "true") return "legacy-bios";
+    if (config["security.secureboot"] === "false") return "uefi-no-secureboot";
+    return undefined;
 }

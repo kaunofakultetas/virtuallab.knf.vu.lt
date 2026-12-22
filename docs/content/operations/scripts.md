@@ -19,6 +19,8 @@ mistake is running one in the wrong place, so start with that.
 | `runUpdateThisStack.sh` | Lab host, in the checkout | Local `git` and Docker (uses `sudo` when not root) |
 | `scripts/backup.sh` | Lab host, as root | Local; also nightly from `virtual-lab-backup.timer` |
 | `scripts/import-template.sh` | Lab host, as root | Local Incus, project `lab` |
+| `scripts/import-iso.sh` | Lab host, as root | Local Incus, project `lab` |
+| `scripts/publish-template.sh` | Lab host, as root | Local Incus, project `lab` |
 | `scripts/update-labnet.sh` | Lab host, as root | Local Docker build, `labnet.service` |
 | `scripts/matrix/` | Inside a container on the lab host | Compose profile `matrix`, started by `lab-remote.sh matrix` |
 | `labnet/spike/save-template.sh` | Workstation | The scratch VM, and `dev-remote.sh` for the disk |
@@ -66,6 +68,8 @@ host key is accepted the first time and checked after that. No command prints
 | `install [args...]` | `sudo ./install.sh args...` |
 | `deploy` | `git pull --ff-only`, then `./runUpdateThisStack.sh` |
 | `import-template <dir>` | Sends a `v2-templates/<name>` folder from the workstation to `/srv/templates/<name>` on the host, runs `import-template.sh` on it, then deletes the copy |
+| `import-iso <file.iso>` | Sends an installer ISO to `/srv/templates/` on the host, runs `import-iso.sh` on it, then deletes the copy |
+| `publish-template <id> <alias>` | Runs `publish-template.sh`: stops instance `<id>` and publishes its disk as image `<alias>` |
 | `backup` | Runs `scripts/backup.sh` now |
 | `matrix` | Runs the [isolation matrix](#the-isolation-matrix) |
 
@@ -215,6 +219,33 @@ sudo incus image delete <alias> --project lab
 
 From the workstation, `lab-remote.sh import-template <folder>` copies the
 folder over and runs this.
+
+## `import-iso.sh` — installer ISOs
+
+```bash
+sudo ./scripts/import-iso.sh debian-13-netinst.iso
+LAB_REMOTE_HOST=<host> ./scripts/lab-remote.sh import-iso debian-13-netinst.iso
+```
+
+Imports the ISO as a custom volume of type `iso` in the pool, in project
+`lab`, where **New VM from ISO** in the admin UI lists it. The name defaults
+to the file's, lowercased with dashes, without `.iso`; a second argument
+names it. Remove one with
+`incus storage volume delete default <name> --project lab`.
+
+## `publish-template.sh` — a VM to a template image
+
+```bash
+sudo ./scripts/publish-template.sh <instance id> <alias> [--description TEXT]
+```
+
+The host-side twin of the admin UI's **Save as template**, without creating
+the template: register it in the admin UI afterwards. The instance id is the
+`#` in the admin UI. It refuses an alias that exists, stops the VM if it is
+running, and publishes its disk with `incus publish`. The image is marked
+with the VM's firmware (`legacy-bios` for a VM with `security.csm`,
+`uefi-no-secureboot` for one with Secure Boot off), as the backend does, so
+VMs from it boot the same way. See [Linux templates](/templates/linux).
 
 ## `update-labnet.sh` — the `labnet` binary
 

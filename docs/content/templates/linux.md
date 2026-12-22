@@ -1,125 +1,129 @@
 ---
 slug: /templates/linux
 title: Linux
-description: Preparing a Linux template and bringing it into V2.
+description: Building a Linux template on the lab host, from a template, a cloud image or an installer ISO.
 ---
 
 # Linux templates
 
-A Linux template is a disk prepared on the V1 Proxmox host, exported to a
-qcow2, imported into Incus and registered in the admin UI. The Kali template
-went this way and works end to end. [Templates](/templates) explains what a
-template is.
-
-:::note
-Building a new Linux template from an installer on the V2 host is not
-documented yet. Prepare the guest on the V1 Proxmox host, as below.
-:::
+A template is built on the lab host itself: start from a VM, prepare it,
+then **Save as template**. [Templates](/templates) explains what a template
+is. The four production templates came from the V1 Proxmox host once, at the
+migration ([Migrating templates](/architecture/labnet-proposal#migrating-templates));
+nothing is prepared there any more.
 
 ## What the guest needs
 
 | Need | Why | What to do |
 | --- | --- | --- |
 | **cloud-init** | The backend sends every VM a NoCloud seed: user `user` with the VM's own password, password login over SSH, a serial-port login, and DHCP on the NIC's MAC | Install it. The seed arrives as a disk labelled `cidata`; Kali's cloud-init picks it up as it is |
-| **DHCP** | `labnet` gives each VM its address by DHCP | Nothing, as long as cloud-init applies its network-config. Without one, Kali came back on a static address left from Proxmox; the backend now always sends one |
+| **DHCP** | `labnet` gives each VM its address by DHCP | Nothing, as long as cloud-init applies its network-config, which the backend always sends |
 | **SSH server** | The SSH terminal (`ssh` templates) logs in over real SSH as `user` | Install `openssh-server` and enable it. cloud-init turns on password login |
 | **A serial login** | The console page's serial view, for when the network is broken | Nothing: cloud-init enables `serial-getty@ttyS0` on first boot |
 | **A graphical login**, for desktops | The screen view shows the VM's own display over SPICE | Nothing extra. The student logs in at the VM's login screen |
-| **virtio drivers** | Incus gives a virtio-scsi disk and a virtio NIC on q35 | Nothing for a guest that used a virtio-scsi disk and a virtio NIC on Proxmox. Kali moved without a change |
+| **virtio drivers** | Incus gives a virtio-scsi disk and a virtio NIC on q35 | Nothing: every current Linux kernel has them |
 
-No longer needed:
+Not needed: xrdp (sessions do not use RDP), the QEMU guest agent (addresses
+come from `labnet`).
 
-- **xrdp.** Sessions do not use RDP. A desktop is the VM's own screen.
-- **The QEMU guest agent.** Addresses come from `labnet`, not from the guest.
-- **The Proxmox cloud-init drive.** The backend attaches its own seed.
+## Start from a VM
+
+Pick whichever fits. All of them end with a VM in **Admin → Instances**.
+
+- **Change an existing template.** Create a VM from it, as a student would.
+- **A distribution's cloud image** (Debian, Ubuntu and Kali publish them).
+  They already have cloud-init and an SSH server, and boot UEFI:
+
+  ```bash
+  sudo ./scripts/import-template.sh debian-13-genericcloud-amd64.qcow2 debian-13-base
+  ```
+
+  Register it as a template (below), keep it hidden, and create a VM from it.
+- **Install from an ISO.** Put the installer on the host, then in **Admin →
+  Instances**, **New VM from ISO**:
+
+  ```bash
+  LAB_REMOTE_HOST=<host> ./scripts/lab-remote.sh import-iso debian-13-netinst.iso
+  ```
+
+  Pick the ISO, the firmware (most Linux ISOs boot UEFI with Secure Boot;
+  Kali's needs **UEFI without Secure Boot**), the size and a lab profile. The
+  VM boots the installer; install through its **Screen**. The disk boots first
+  once it has a system on it, so the VM does not loop back into the installer.
+  A VM from an ISO does not expire, but the idle stop applies: keep its screen
+  open during a long install.
+- **Built elsewhere.** Any qcow2, made with virt-manager or similar, imports
+  the same way as a cloud image; add `--legacy-bios` for a disk that boots
+  SeaBIOS.
+
+**Network while building.** The VM reaches the internet only through
+`labnet`'s egress proxy, for the web domains its lab profile allows. Give the
+build VM a profile whose allowed domains are the package mirrors (for
+example `deb.debian.org`, `security.debian.org`, `http.kali.org`), and point
+`apt` at them over HTTP or HTTPS.
 
 ## Prepare the guest
 
-On the V1 Proxmox host, work on the build image as before: install the OS,
-the tools, cloud-init and the SSH server.
+Install the tools, cloud-init and the SSH server:
 
 ```bash
 sudo apt install -y cloud-init openssh-server
 sudo systemctl enable --now ssh
 ```
 
-Then clone the build image to the template, power the clone on and run
+Then run
 [linux_cleanup.sh](https://github.com/kaunofakultetas/virtuallab.knf.vu.lt/blob/main/infra/templates/linux_cleanup.sh)
-in it:
+in it, for example pasted into the SSH terminal or the screen:
 
 ```bash
-scp infra/templates/linux_cleanup.sh user@<vm-ip>:~
-ssh user@<vm-ip> "bash ~/linux_cleanup.sh"
+bash linux_cleanup.sh
 ```
 
 It resets cloud-init state, removes the SSH host keys, empties the
 machine-id, clears logs, the package cache and shell history, then powers
-the VM off. **Do not reboot it; wait for it to shut down.** The V1 runbook
-for cloning and converting on Proxmox is on the `main` branch.
+the VM off. **Do not start it again before saving it**: the next boot would
+regenerate what the script removed.
 
-## Export it
+## Save as template
 
-Check how the template's disk and NIC are attached:
+In **Admin → Instances**, the VM's **Save as template** button: a template
+name and a new image alias. For a VM installed from an ISO, also the
+connection type and, if the image ignores cloud-init, a fixed login. The VM
+is stopped, its disk is published as the new image, and a template is
+created with the source template's settings, hidden from students. It takes
+minutes for a large disk; the VM's row says when it is done, or why it
+failed. The VM itself stays; delete it when the template works.
+
+From the host, the same without creating the template (then register it,
+below):
 
 ```bash
-DEV_REMOTE_HOST=<proxmox host> ./scripts/dev-remote.sh template-configs
+LAB_REMOTE_HOST=<host> ./scripts/lab-remote.sh publish-template <instance id> <alias>
 ```
 
-A `scsi0` disk with a `virtio` NIC needs nothing more. A SATA disk or an
-e1000 NIC needs converting; see the [Windows guide](/templates/windows).
-
-Save the template as a V2 image folder. Arguments: the V1 VM ID, its virtual
-disk size, and the image name.
-
-```bash
-./labnet/spike/save-template.sh 9000 32G attacker-kali-template
-```
-
-It streams the disk from the production Proxmox host with
-`dev-remote.sh export-disk`, sparsifies and zstd-compresses it, and writes
-`v2-templates/<name>/` with:
-
-| File | Content |
-| --- | --- |
-| `<name>.qcow2` | The disk, at its original virtual size |
-| `<name>.metadata.yaml` | Incus image metadata: description, `source: proxmox-<id>`, `firmware: legacy-bios` |
-| `<name>.SHA256SUMS` | Checksums of both |
-
-The work happens in the scratch VM (`labnet/spike/scratch-vm.sh up`), which
-needs about twice the disk's real data free. `virt-sparsify` must be
-installed there; `scratch-vm.sh` does not install it.
+The image keeps the VM's firmware: a VM that booted legacy BIOS or UEFI
+without Secure Boot gives an image marked so, and VMs from it boot the same
+way.
 
 ## Import it
 
-On the V2 host, or from the workstation:
-
-```bash
-sudo ./scripts/import-template.sh v2-templates/attacker-kali-template
-LAB_REMOTE_HOST=<host> ./scripts/lab-remote.sh import-template v2-templates/attacker-kali-template
-```
-
-The checksums are verified first. The alias is the folder's name; a second
-argument imports it under another alias. Aliases are lowercase letters,
-digits and dashes.
-
-The script refuses an alias that exists. To replace an image, import the new
-one under a new alias and change the template's image in the admin UI, or
-delete the old image first:
-
-```bash
-incus image delete <alias> --project lab
-```
-
-A plain qcow2 works too. `--legacy-bios` is for any disk that boots SeaBIOS,
-which is everything from Proxmox:
+`import-template.sh` takes an image folder (the migration's
+`v2-templates/<name>`, with its checksums) or a plain qcow2:
 
 ```bash
 sudo ./scripts/import-template.sh disk.qcow2 my-template --legacy-bios --description "Ubuntu 24.04 lab"
+LAB_REMOTE_HOST=<host> ./scripts/lab-remote.sh import-template v2-templates/attacker-kali-template
 ```
+
+Aliases are lowercase letters, digits and dashes. The script refuses an alias
+that exists: import under a new alias and change the template's image in the
+admin UI, or delete the old image first
+(`incus image delete <alias> --project lab`).
 
 ## Register it
 
-In the admin UI, **Templates** → **Create template**:
+Only for an imported image (Save as template creates the template). In the
+admin UI, **Templates** → **Create template**:
 
 - **Image alias:** pick the image. The list shows its firmware and size.
 - **CPU, Memory (MiB):** 2 and 4096 unless set.
@@ -134,7 +138,8 @@ on in **Edit**.
 
 1. **Validate**, on the template's page: the image alias must be on the host.
    A warning that the image has no `firmware` property means VMs will boot
-   UEFI with Secure Boot, which a disk from Proxmox cannot.
+   UEFI with Secure Boot: right for a cloud image or a UEFI install, wrong
+   for a disk that boots SeaBIOS.
 2. **The end-to-end check**, from `vite/` on a machine that reaches the site:
 
    ```bash

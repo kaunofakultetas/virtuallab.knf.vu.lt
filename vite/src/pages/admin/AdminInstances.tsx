@@ -6,7 +6,9 @@
 //  (state only updates when a row changed), filterable by
 //  template type, with owner and expirable-toggle columns
 //  the student page lacks. Lifecycle actions, create dialog
-//  and connect flow work the same way as there.
+//  and connect flow work the same way as there. Admins also
+//  build templates here: a VM from an installer ISO, and
+//  Save as template (components/admin/TemplateBuildDialogs).
 //
 //  Used by:
 //    - router.tsx — route /admin/instances
@@ -53,6 +55,9 @@ import KeyOutlinedIcon from "@mui/icons-material/KeyOutlined";
 import MonitorOutlinedIcon from "@mui/icons-material/MonitorOutlined";
 import NetworkCheckOutlinedIcon from "@mui/icons-material/NetworkCheckOutlined";
 import { TrafficDialog } from "@/components/admin/TrafficDialog";
+import { IsoVmDialog, SaveAsTemplateDialog } from "@/components/admin/TemplateBuildDialogs";
+import AlbumOutlinedIcon from "@mui/icons-material/AlbumOutlined";
+import SaveAsOutlinedIcon from "@mui/icons-material/SaveAsOutlined";
 import type { Instance, Template } from "@/types/instances";
 import type { LabProfile } from "@/types/labProfiles";
 import Switch from "@mui/material/Switch";
@@ -114,6 +119,8 @@ export default function AdminInstances() {
     const [deletingId, setDeletingId] = useState<string | null>(null);
     const [copyingIpId, setCopyingIpId] = useState<string | null>(null);
     const [trafficOf, setTrafficOf] = useState<Instance | null>(null);
+    const [isoOpen, setIsoOpen] = useState(false);
+    const [saveAsOf, setSaveAsOf] = useState<Instance | null>(null);
 
     // Clock for the runtime column, ticked by the 5 s poll so the
     // countdown stays fresh even when no row changed.
@@ -125,6 +132,9 @@ export default function AdminInstances() {
         () => Object.fromEntries(templates.map((t) => [t.id, t])),
         [templates],
     );
+    // A VM installed from an ISO has no template.
+    const templateOf = (i: Instance): Template | undefined =>
+        i.template_id == null ? undefined : templateMap[i.template_id];
 
     // showLoading is only true for the mount load, which `fetching`
     // already starts in; polls and post-action refreshes pass false.
@@ -386,15 +396,15 @@ export default function AdminInstances() {
 
     const filteredInstances = instances.filter((inst) => {
         if (typeFilter === "all") return true;
-        const tmpl = templateMap[inst.template_id];
+        const tmpl = templateOf(inst);
         return tmpl?.type === typeFilter;
     });
 
     const studentCount = instances.filter(
-        (i) => templateMap[i.template_id]?.type === "student_vm",
+        (i) => templateOf(i)?.type === "student_vm",
     ).length;
     const labCount = instances.filter(
-        (i) => templateMap[i.template_id]?.type === "lab_vm",
+        (i) => templateOf(i)?.type === "lab_vm",
     ).length;
 
     return (
@@ -422,6 +432,14 @@ export default function AdminInstances() {
                     disabled={templates.length === 0}
                 >
                     New instance
+                </Button>
+                <Button
+                    variant="outlined"
+                    startIcon={<AlbumOutlinedIcon fontSize="small" />}
+                    onClick={() => setIsoOpen(true)}
+                    sx={{ ml: 1 }}
+                >
+                    New VM from ISO
                 </Button>
             </Box>
 
@@ -487,7 +505,7 @@ export default function AdminInstances() {
                         ) : (
                             filteredInstances.map((instance) => {
                                 const tmpl =
-                                    templateMap[instance.template_id];
+                                    templateOf(instance);
                                 const isLoading =
                                     actionLoading[String(instance.id)] ||
                                     actionLoading[`session-${instance.id}`];
@@ -713,6 +731,17 @@ export default function AdminInstances() {
                                                     </IconButton>
                                                 </span>
                                             </Tooltip>
+                                            <Tooltip title="Save as template">
+                                                <span>
+                                                    <IconButton
+                                                        size="small"
+                                                        onClick={() => setSaveAsOf(instance)}
+                                                        disabled={!isActionable(instance)}
+                                                    >
+                                                        <SaveAsOutlinedIcon fontSize="small" />
+                                                    </IconButton>
+                                                </span>
+                                            </Tooltip>
                                             <Tooltip title="Traffic (labnet's log for this VM)">
                                                 <IconButton
                                                     size="small"
@@ -916,6 +945,25 @@ export default function AdminInstances() {
             </Dialog>
 
             <TrafficDialog instance={trafficOf} onClose={() => setTrafficOf(null)} />
+            <IsoVmDialog
+                key={isoOpen ? "iso-open" : "iso-closed"}
+                open={isoOpen}
+                profiles={profiles}
+                onClose={() => setIsoOpen(false)}
+                onCreated={(message) => {
+                    setSnackbar({ message, severity: "success" });
+                    void fetchInstances(false);
+                }}
+            />
+            <SaveAsTemplateDialog
+                key={saveAsOf?.id ?? "none"}
+                instance={saveAsOf}
+                onClose={() => setSaveAsOf(null)}
+                onStarted={(message) => {
+                    setSnackbar({ message, severity: "info" });
+                    void fetchInstances(false);
+                }}
+            />
 
             <Snackbar
                 open={Boolean(snackbar)}

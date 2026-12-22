@@ -1,37 +1,34 @@
 ---
 slug: /templates/windows
 title: Windows
-description: Preparing a Windows template and bringing it into V2.
+description: Building a Windows template on the lab host from an installer ISO.
 ---
 
 # Windows templates
 
-A Windows template is a disk prepared on the V1 Proxmox host, exported to a
-qcow2, imported into Incus and registered in the admin UI. Production has
-two:
+A Windows template is built on the lab host: install Windows from an ISO
+(or start from an existing template), prepare it, then **Save as template**.
+Production has two, which came from the V1 Proxmox host once, at the
+migration
+([Migrating templates](/architecture/labnet-proposal#migrating-templates)):
 
-| Template | V1 VM | Image alias | V1 hardware | Into V2 |
-| --- | --- | --- | --- | --- |
-| Windows 10 Vulnerable | 9004 | `win10-vulnbox-template` | SeaBIOS, virtio-scsi, virtio NIC | Boots on q35 unchanged and takes a DHCP lease |
-| Windows 7 Ransomware (hidden) | 9001 | `win7-ransomware-template` | SeaBIOS, **SATA disk**, **e1000 NIC** | Converted with `virt-v2v`, then boots on virtio and takes a DHCP lease |
+| Template | Image alias | Firmware | How it came across |
+| --- | --- | --- | --- |
+| Windows 10 Vulnerable | `win10-vulnbox-template` | Legacy BIOS | Booted on q35 unchanged and took a DHCP lease |
+| Windows 7 Ransomware (hidden) | `win7-ransomware-template` | Legacy BIOS | Converted with `virt-v2v` from a SATA disk and an e1000 NIC to virtio |
 
 Both log in with the fixed account `knf`/`knf`. [Templates](/templates)
 explains what a template is.
-
-:::note
-Building a new Windows template from an installer on the V2 host is not
-documented yet. Prepare the guest on the V1 Proxmox host, as below.
-:::
 
 ## What the guest needs
 
 | Need | Why | What to do |
 | --- | --- | --- |
-| **VirtIO SCSI driver**, boot-start | Incus has no SATA. The disk is virtio-scsi | Install Windows on a virtio-scsi disk, or convert with `virt-v2v` (below) |
-| **VirtIO network driver** | Incus NICs are virtio only. No e1000 | Install the drivers from the virtio-win ISO, or convert with `virt-v2v` |
+| **VirtIO SCSI driver**, boot-start | Incus has no SATA. The disk is virtio-scsi | Load it during Setup from the virtio-win ISO (below) |
+| **VirtIO network driver** | Incus NICs are virtio only. No e1000 | Install the drivers from the virtio-win ISO after Setup |
 | **DHCP on the NIC** | `labnet` gives each VM its address by DHCP | Leave the adapter on automatic addressing |
 | **A login at the screen** | Students use the VM's own screen over SPICE | A local account. The production templates use `knf`/`knf` |
-| **Legacy BIOS** | Disks from Proxmox boot SeaBIOS | Nothing in the guest. The image's `firmware: legacy-bios` makes each VM boot with CSM on and Secure Boot off |
+| **The firmware it was installed with** | A VM boots the way the image's `firmware` property says | Nothing: Save as template marks the image with the build VM's firmware. Windows 11 needs UEFI with Secure Boot; Windows 7 needs legacy BIOS |
 
 No longer needed:
 
@@ -51,95 +48,57 @@ If random passwords are ever extended to Windows, the build images will need
 cloudbase-init with `NoCloudConfigDriveService` and `UserDataPlugin`. That is
 not done or tested.
 
-## Prepare the guest
+## Install from an ISO
 
-On the V1 Proxmox host, keep the build VM on a virtio-scsi disk and a virtio
-NIC, as Windows 10 already is.
+Put the Windows ISO and the
+[virtio-win ISO](https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/stable-virtio/virtio-win.iso)
+on the host (for Windows 7, virtio-win 0.1.173, the last release with
+Windows 7 drivers):
 
-- **New install:** attach the
-  [virtio-win ISO](https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/stable-virtio/virtio-win.iso)
-  as a second CD. At "Where do you want to install Windows?", click **Load
-  driver**, browse the ISO to `amd64\<version>` and load the **VirtIO SCSI**
-  driver so the disk shows up.
-- **After install:** run `virtio-win-guest-tools.exe` from the ISO. It
-  installs the network and other VirtIO drivers.
-- **Windows 7:** use virtio-win 0.1.173, the last release with Windows 7
-  drivers.
+```bash
+LAB_REMOTE_HOST=<host> ./scripts/lab-remote.sh import-iso Win10_22H2_English_x64.iso
+LAB_REMOTE_HOST=<host> ./scripts/lab-remote.sh import-iso virtio-win.iso
+```
 
-The V1
+In **Admin → Instances**, **New VM from ISO**: the Windows ISO as the
+installer, virtio-win as the second ISO, the firmware (UEFI with Secure Boot
+for Windows 10 and 11, legacy BIOS for Windows 7), at least 4 GiB of memory
+and a disk of 40 GiB or more. Then, on the VM's **Screen**:
+
+1. At "Where do you want to install Windows?", click **Load driver**, browse
+   the virtio-win drive to `vioscsi\<version>\amd64` and load the **VirtIO
+   SCSI** driver, so the disk shows up.
+2. After Setup, run `virtio-win-guest-tools.exe` from the virtio-win drive.
+   It installs the network and the other VirtIO drivers; the NIC then gets
+   its address from `labnet`.
+3. Create the local account students will use (the production templates use
+   `knf`/`knf`) and prepare the lab.
+
+A VM from an ISO does not expire, but the idle stop applies: keep its screen
+open during a long install or update. It reaches the internet only for the
+domains its lab profile allows.
+
+To change an existing template instead, create a VM from it and work in it.
+
+## Save as template
+
+Shut Windows down, then use the VM's **Save as template** button in **Admin →
+Instances**. For a VM installed from an ISO, set the connection type to
+**Screen (SPICE)** and the fixed login to the account above: Windows ignores
+cloud-init, so the VM's generated password is not its login. A template
+saved from a VM of an existing template keeps that template's settings,
+login included. The new template is hidden from students. The [Linux
+guide](/templates/linux#save-as-template) has the details and the host-side
+script.
+
 [windows_cleanup.ps1](https://github.com/kaunofakultetas/virtuallab.knf.vu.lt/blob/main/infra/templates/windows_cleanup.ps1)
 runs Sysprep with cloudbase-init's `Unattend.xml`, so it only fits a guest
-that has cloudbase-init. The production templates keep their fixed `knf`
-account instead.
-
-## Export it
-
-Check how the template's disk and NIC are attached:
-
-```bash
-DEV_REMOTE_HOST=<proxmox host> ./scripts/dev-remote.sh template-configs
-```
-
-A `scsi0` disk with a `virtio` NIC exports as it is:
-
-```bash
-./labnet/spike/save-template.sh 9004 50G win10-vulnbox-template
-```
-
-A `sata0` disk or an `e1000` NIC needs `--v2v`:
-
-```bash
-./labnet/spike/save-template.sh 9001 32G win7-ransomware-template --v2v
-```
-
-Arguments: the V1 VM ID, its virtual disk size, and the image name. The
-script streams the disk from the production Proxmox host with
-`dev-remote.sh export-disk`, sparsifies and zstd-compresses it, and writes
-`v2-templates/<name>/` with the qcow2, its `metadata.yaml`
-(`firmware: legacy-bios`) and a `SHA256SUMS` file. The work happens in the
-scratch VM (`labnet/spike/scratch-vm.sh up`), which needs about twice the
-disk's real data free.
-
-### The virt-v2v conversion
-
-`--v2v` runs, in the scratch VM:
-
-```bash
-export VIRTIO_WIN=/srv/work/iso/virtio-win-0.1.173.iso LIBGUESTFS_BACKEND=direct
-virt-v2v -i disk tpl-9001.qcow2 -on v2v -o local -os <out dir> -of qcow2 --block-driver virtio-scsi
-```
-
-The template already had virtio drivers; `virt-v2v` makes them boot-start, in
-under a minute. The scratch VM needs, and `scratch-vm.sh` does not install:
-
-- `virt-v2v` and `virt-sparsify`;
-- `virtio-win-0.1.173.iso` in `/srv/work/iso/`;
-- `rhsrvany.exe` in `/usr/share/virt-tools`. Debian does not ship it, and
-  `virt-v2v` cannot convert Windows without it. Fedora's `mingw32-srvany`
-  package has it.
-
-## Import it
-
-On the V2 host, or from the workstation:
-
-```bash
-sudo ./scripts/import-template.sh v2-templates/win10-vulnbox-template
-LAB_REMOTE_HOST=<host> ./scripts/lab-remote.sh import-template v2-templates/win10-vulnbox-template
-```
-
-The checksums are verified first, and the alias is the folder's name. A
-plain qcow2 needs `--legacy-bios` if it boots SeaBIOS:
-
-```bash
-sudo ./scripts/import-template.sh disk.qcow2 my-windows --legacy-bios --description "Windows 10 lab"
-```
-
-The [Linux guide](/templates/linux#import-it) covers aliases and replacing
-an image.
+that has cloudbase-init. The production templates keep their fixed account
+instead and are not sysprepped.
 
 ## Register it
 
-In the admin UI, **Templates** → **Create template**: pick the image alias,
+Only for an image imported with `import-template.sh`. In the admin UI, **Templates** → **Create template**: pick the image alias,
 set **Connection type** to **Screen (SPICE)**, set **Login username** and
 **Login password** to **Custom** with the image's account (for example
 `knf`/`knf`), and size the VM (2 CPUs and 4096 MiB unless set). The template is hidden from students until **Visible

@@ -29,10 +29,11 @@
 // -----------------------------------------------------------
 
 import { randomBytes } from "node:crypto";
-import { incus, vmConfig } from "@/incus";
+import { firmwareConfig, firmwareOf, incus, vmConfig } from "@/incus";
 import { incusName, requestSync, syncLabnet, tapName, vmIPv4, vmMAC } from "@/labnet";
 import { Instance } from "@/types/instances";
-import { SshConnectionConfig, Template } from "@/types/templates";
+import { Templates } from "@/controllers/templates.controller";
+import { ConnectionConfig, ConnectionType, SshConnectionConfig, Template } from "@/types/templates";
 import { pool } from "@/utils/db";
 import { logger } from "@/utils/logger";
 import { metadata } from "@/utils/metadata";
@@ -92,6 +93,28 @@ type InstanceRow = Omit<Instance, "ipv4" | "vm_login">;
 
 export type VmLogin = { user: string; password: string };
 
+// POST /instances/from-iso: an empty VM that boots installer ISOs.
+export type IsoVmSpec = {
+    name: string;
+    iso: string;
+    second_iso?: string; // e.g. the VirtIO drivers Windows Setup needs
+    cpu: number;
+    memory_mib: number;
+    disk_gib: number;
+    firmware: "uefi" | "uefi-no-secureboot" | "legacy-bios";
+};
+
+// POST /instances/:id/save-as-template. The connection settings default to
+// the source template's; a VM installed from an ISO has none, so console.
+export type SaveAsTemplateSpec = {
+    alias: string;
+    name: string;
+    connection_type?: ConnectionType;
+    connection_config?: ConnectionConfig;
+};
+
+export const IMAGE_ALIAS = /^[a-z0-9][a-z0-9-]{0,62}$/; // as scripts/import-template.sh
+
 // A VM's login. A template may name a fixed one (the Windows templates'
 // knf/knf, a Kali image's own account); otherwise it is user "user" with the
 // VM's generated password, which cloud-init sets. The "creatorId"/"userId"
@@ -117,7 +140,8 @@ const ownerLock = "SELECT pg_advisory_xact_lock(hashtext($1))";
 // new group with the lowest free slot) and the lowest free host number.
 async function reserve(
     owner: string,
-    template: Template,
+    // The template the VM comes from, or id null for one installed from an ISO.
+    template: { id: number | null; name: string },
     profileId: number,
     limit: number | null,
     runtimeHours: number,
@@ -208,6 +232,81 @@ async function removeRow(id: number, owner: string, groupId: number): Promise<vo
     requestSync();
 }
 
+type NewVm = { name: string; tap: string; mac: string };
+
+// The whole birth of an instance, timed end to end: reserve, build, tell
+// labnet, start, and undo on any failure. The row is reserved before the VM
+// exists, so quotas, addresses and the orphan sweep in syncStatuses all see an
+// in-flight create. prepare runs before anything is reserved and returns the
+// step that builds the stopped VM (from an image, or empty with an ISO).
+async function born(
+    owner: string,
+    source: { id: number | null; name: string },
+    profileId: number,
+    enforceVmLimit: boolean,
+    prepare: () => Promise<(vm: NewVm, password: string) => Promise<void>>,
+): Promise<number> {
+    const stopTimer = vlabInstanceCreateDurationSeconds.startTimer();
+    try {
+        const build = await prepare();
+        const [runtimeHours, vmLimit] = await Promise.all([
+            metadata.get<number>("settings.instances.defaultRuntimeHours"),
+            metadata.get<number>("settings.limits.vmPerStudent"),
+        ]);
+        // Fail CLOSED on a malformed limit: metadata.get is a cast, not a
+        // parse, and `n >= NaN` is always false.
+        const configured = Number(vmLimit);
+        const limit = !enforceVmLimit ? null : Number.isFinite(configured) && configured >= 0 ? configured : 1;
+        const password = randomBytes(8).toString("hex");
+
+        const r = await reserve(owner, source, profileId, limit, runtimeHours ?? 3, password);
+        const name = incusName(r.id);
+        try {
+            await build({ name, tap: tapName(r.id), mac: vmMAC(r.slot, r.ipHost) }, password);
+            // labnet must know the tap before the VM boots and asks for DHCP.
+            let synced: Awaited<ReturnType<typeof syncLabnet>>;
+            try {
+                synced = await syncLabnet();
+            } catch (err) {
+                logger.error({ err, instanceId: r.id }, "labnet sync failed before starting a VM");
+                throw new InstanceCreateError(503, "The lab network is unavailable");
+            }
+            if (synced === "disabled") {
+                logger.warn({ instanceId: r.id }, "LABNET_SOCKET is unset: starting a VM labnet does not know");
+            }
+            await incus().setState(name, "start");
+            const done = await pool.query(
+                `UPDATE instances SET provisioning_started_at = NULL, status = 'running'
+                  WHERE id = $1 RETURNING id`,
+                [r.id],
+            );
+            if (done.rowCount === 0) {
+                throw new InstanceCreateError(409, "The instance was deleted while it was being created");
+            }
+        } catch (err) {
+            // The VM goes first: a row without a VM is harmless, a VM
+            // without a row would hold an address nobody owns.
+            try {
+                await incus().deleteVm(name);
+                await removeRow(r.id, owner, r.groupId);
+            } catch (cleanupError) {
+                logger.error(
+                    { err: cleanupError, instanceId: r.id },
+                    "Could not undo a failed create; the expiry sweep will retry",
+                );
+            }
+            throw err;
+        }
+        vlabInstanceLifecycleTotal.inc({ op: "create", result: "success" });
+        return r.id;
+    } catch (err) {
+        vlabInstanceLifecycleTotal.inc({ op: "create", result: "error" });
+        throw err;
+    } finally {
+        stopTimer();
+    }
+}
+
 const INCUS_STATUS: Record<string, Instance["status"]> = {
     Running: "running",
     Stopped: "stopped",
@@ -293,87 +392,105 @@ export const Instances = {
         }
     },
 
-    // The whole birth of an instance, timed end to end. The row is reserved
-    // before the VM exists, so quotas, addresses and the orphan sweep in
-    // syncStatuses all see an in-flight create.
-    createInstance: async (
+    // A VM from a template's image, with the cloud-init seed that sets its login.
+    createInstance: (
         owner: string,
         template: Template,
         profileId: number,
         // false exempts the caller from the per-student limit (admins).
         enforceVmLimit: boolean = true,
-    ): Promise<number> => {
-        const stopTimer = vlabInstanceCreateDurationSeconds.startTimer();
-        try {
+    ): Promise<number> =>
+        born(owner, template, profileId, enforceVmLimit, async () => {
             const image = (await incus().listImages()).find((i) =>
                 i.aliases.some((a) => a.name === template.image),
             );
             if (!image) {
                 throw new InstanceCreateError(409, `The template's image "${template.image}" is not on the host`);
             }
-            const [runtimeHours, vmLimit] = await Promise.all([
-                metadata.get<number>("settings.instances.defaultRuntimeHours"),
-                metadata.get<number>("settings.limits.vmPerStudent"),
-            ]);
-            // Fail CLOSED on a malformed limit: metadata.get is a cast, not a
-            // parse, and `n >= NaN` is always false.
-            const configured = Number(vmLimit);
-            const limit = !enforceVmLimit ? null : Number.isFinite(configured) && configured >= 0 ? configured : 1;
-            const password = randomBytes(8).toString("hex");
+            return (vm, password) =>
+                incus().createVm({ ...vm, image: template.image, config: vmConfig(template, image, password, vm.mac) });
+        }),
 
-            const r = await reserve(owner, template, profileId, limit, runtimeHours ?? 3, password);
-            const name = incusName(r.id);
-            try {
-                const mac = vmMAC(r.slot, r.ipHost);
-                await incus().createVm({
-                    name,
-                    image: template.image,
-                    tap: tapName(r.id),
-                    mac,
-                    config: vmConfig(template, image, password, mac),
+    // An empty VM that boots an installer ISO: how an admin builds a template
+    // for a new OS (then saveAsTemplate). No template, no cloud-init seed; the
+    // admin installs through the console. Not counted against a VM limit, and
+    // it does not expire (an install can outlast the default runtime); the
+    // idle stop still applies.
+    createFromIso: async (owner: string, spec: IsoVmSpec, profileId: number): Promise<number> => {
+        const id = await born(owner, { id: null, name: spec.name }, profileId, false, async () => {
+            const have = new Set((await incus().listIsos()).map((v) => v.name));
+            const isos = [spec.iso, ...(spec.second_iso ? [spec.second_iso] : [])];
+            const missing = isos.find((iso) => !have.has(iso));
+            if (missing) throw new InstanceCreateError(409, `The ISO "${missing}" is not on the host`);
+            return (vm) =>
+                incus().createEmptyVm({
+                    ...vm,
+                    isos,
+                    diskGiB: spec.disk_gib,
+                    config: {
+                        "limits.cpu": String(spec.cpu),
+                        "limits.memory": `${spec.memory_mib}MiB`,
+                        ...firmwareConfig(spec.firmware),
+                    },
                 });
-                // labnet must know the tap before the VM boots and asks for DHCP.
-                let synced: Awaited<ReturnType<typeof syncLabnet>>;
-                try {
-                    synced = await syncLabnet();
-                } catch (err) {
-                    logger.error({ err, instanceId: r.id }, "labnet sync failed before starting a VM");
-                    throw new InstanceCreateError(503, "The lab network is unavailable");
-                }
-                if (synced === "disabled") {
-                    logger.warn({ instanceId: r.id }, "LABNET_SOCKET is unset: starting a VM labnet does not know");
-                }
-                await incus().setState(name, "start");
-                const done = await pool.query(
-                    `UPDATE instances SET provisioning_started_at = NULL, status = 'running'
-                      WHERE id = $1 RETURNING id`,
-                    [r.id],
-                );
-                if (done.rowCount === 0) {
-                    throw new InstanceCreateError(409, "The instance was deleted while it was being created");
-                }
-            } catch (err) {
-                // The VM goes first: a row without a VM is harmless, a VM
-                // without a row would hold an address nobody owns.
-                try {
-                    await incus().deleteVm(name);
-                    await removeRow(r.id, owner, r.groupId);
-                } catch (cleanupError) {
-                    logger.error(
-                        { err: cleanupError, instanceId: r.id },
-                        "Could not undo a failed create; the expiry sweep will retry",
-                    );
-                }
-                throw err;
-            }
-            vlabInstanceLifecycleTotal.inc({ op: "create", result: "success" });
-            return r.id;
-        } catch (err) {
-            vlabInstanceLifecycleTotal.inc({ op: "create", result: "error" });
-            throw err;
-        } finally {
-            stopTimer();
+        });
+        await pool.query(`UPDATE instances SET run_until = NULL WHERE id = $1`, [id]);
+        return id;
+    },
+
+    // Publishes a prepared VM's disk as a new image and creates a template
+    // for it: how a template is changed, or made from an ISO install. The VM
+    // is stopped first and stays. Publishing takes minutes, so this returns
+    // once it has started; stopped_reason carries the progress and the
+    // outcome to the instance lists.
+    // ponytail: progress lives only in stopped_reason. A backend restart
+    // mid-publish leaves the "Saving…" text, and the image appears (or not)
+    // without its template; a job table if this is ever used heavily.
+    saveAsTemplate: async (instanceId: number, spec: SaveAsTemplateSpec): Promise<void> => {
+        const row = (await pool.query<{ template_id: number | null; provisioning_started_at: Date | null }>(
+            `SELECT template_id, provisioning_started_at FROM instances WHERE id = $1`, [instanceId])).rows[0];
+        if (!row) throw new InstanceNotFoundError(instanceId);
+        if (row.provisioning_started_at) throw new InstanceCreateError(409, "The VM is still being built");
+        if (!IMAGE_ALIAS.test(spec.alias)) {
+            throw new InstanceCreateError(400, "The image alias must be lowercase letters, digits and dashes");
         }
+        if ((await incus().listImages()).some((i) => i.aliases.some((a) => a.name === spec.alias))) {
+            throw new InstanceCreateError(409, `An image with the alias "${spec.alias}" exists`);
+        }
+        const source = row.template_id ? await Templates.getById(row.template_id) : null;
+        const name = incusName(instanceId);
+        const config = await incus().instanceConfig(name);
+        const firmware = firmwareOf(config);
+
+        await Instances.power(instanceId, "stop");
+        const say = (reason: string) =>
+            pool.query(`UPDATE instances SET stopped_reason = $2 WHERE id = $1`, [instanceId, reason]);
+        await say(`Saving as template ${spec.alias}…`);
+
+        void (async () => {
+            try {
+                await incus().publishImage(name, spec.alias, {
+                    description: spec.name,
+                    ...(firmware ? { firmware } : {}),
+                });
+                await Templates.create({
+                    type: source?.type ?? "student_vm",
+                    name: spec.name,
+                    description: source?.description ?? undefined,
+                    image: spec.alias,
+                    // The VM's own size: the source template's, or what the ISO VM was given.
+                    cpu: parseInt(config["limits.cpu"], 10) || undefined,
+                    memory_mib: parseInt(config["limits.memory"], 10) || undefined,
+                    connection_type: spec.connection_type ?? source?.connection_type ?? "console",
+                    connection_config: spec.connection_config ?? source?.connection_config ?? {},
+                });
+                await say(`Saved as template ${spec.name}`);
+            } catch (err) {
+                logger.error({ err, instanceId, alias: spec.alias }, "Could not save a VM as a template");
+                await say(`Template save failed: ${err instanceof Error ? err.message : String(err)}`.slice(0, 300))
+                    .catch(() => {});
+            }
+        })();
     },
 
     // How many live instances still reference a template. Used only to make the

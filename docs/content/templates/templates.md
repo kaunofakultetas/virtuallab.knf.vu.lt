@@ -56,9 +56,10 @@ The backend builds each VM itself; templates cannot add devices.
 
 ## Production templates
 
-V1 had four templates on Proxmox. Each was exported to a folder in the
-git-ignored `v2-templates/` on 2026-12-19, and is imported under the folder's
-name, which is the alias migration 003 gives the template.
+V1 had four templates on Proxmox. For the migration, each was exported once
+to a folder in the git-ignored `v2-templates/` on 2026-12-19
+(`labnet/spike/save-template.sh`), and is imported under the folder's name,
+which is the alias migration 003 gives the template.
 
 | Template | V1 VM | Image alias | Login | Notes |
 | --- | --- | --- | --- | --- |
@@ -71,34 +72,29 @@ All four boot with SeaBIOS and carry `firmware: legacy-bios`.
 
 ## Lifecycle
 
-1. **Export** the disk from the V1 Proxmox host into a `v2-templates/<name>`
-   folder: a qcow2, its `metadata.yaml` and a `SHA256SUMS` file.
-   `labnet/spike/save-template.sh` does this, and the Windows 7 conversion.
-2. **Import** the folder on the V2 host:
-   ```bash
-   # On the host
-   sudo ./scripts/import-template.sh v2-templates/<name>
-   # Or from the workstation
-   LAB_REMOTE_HOST=<host> ./scripts/lab-remote.sh import-template v2-templates/<name>
-   ```
-3. **Register** it in the admin UI: **Templates** → **Create template**, pick
-   the image alias, set the size and the connection type. A new template is
-   added to every default lab profile.
+Everything happens on the lab host:
+
+1. **Start from a VM:** one created from an existing template, from an
+   imported distribution cloud image, or from an installer ISO (**Admin →
+   Instances** → **New VM from ISO**, after `lab-remote.sh import-iso`).
+2. **Prepare** it through its screen or SSH terminal, then clean it up
+   (`linux_cleanup.sh` on Linux).
+3. **Save as template**, the VM's button in **Admin → Instances**: the VM is
+   stopped, its disk becomes a new image (keeping its firmware), and a hidden
+   template is created, in every default lab profile. On the host,
+   `lab-remote.sh publish-template <id> <alias>` publishes the image only.
 4. **Validate** it from the template's page. This checks that the image alias
    is on the Incus host, and warns if the image has no `firmware` property.
 5. **Test** it with the end-to-end template checks, then turn on **Visible to
    students**.
 
+A disk built anywhere else comes in with `import-template.sh`, and is then
+registered in **Templates** → **Create template**.
+
 The guides have the details for each step:
 
 - [Linux templates](/templates/linux)
 - [Windows templates](/templates/windows)
-
-:::note
-Building a **new** template from an installer on the V2 host is not
-documented yet. The supported path is the one above: prepare the guest on the
-V1 Proxmox host, export it, and import it.
-:::
 
 ## Related
 
