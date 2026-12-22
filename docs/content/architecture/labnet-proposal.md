@@ -763,7 +763,7 @@ truncation must be detected with `MSG_TRUNC`.
 Remote-desktop sessions and allowlisted web traffic are far below these
 numbers. A profile that floods traffic between VMs in the same group now costs
 host CPU, which is what the per-tap rate limit bounds. The Hyper-V number comes
-in stage 5.
+at the stage 6 cutover.
 
 ## Stages
 
@@ -779,8 +779,8 @@ current one keeps running until the switch.
 | **2. `labnet` egress** (done 2026-12-19) | DNS, the egress proxy, peering, drop counters, the per-port decision log, fuzzing | The suite covers every row of the isolation table | Laptop and CI only |
 | **3. Backend** (3a done 2026-12-19: Incus client, migrations, policy push. 3b done 2026-12-19: VMs on Incus, V1 network and Proxmox deleted, see [Stage 3b results](#stage-3b-results). 3c done 2026-12-19: browser sessions, Guacamole deleted, the stage 3 UI, see [Stage 3c results](#stage-3c-results)) | Incus client in place of the Proxmox client. MAC and address allocation. Snapshot push. Schema changes. Template form lists Incus images. Per-VM traffic view in the admin UI. Delete the mode switch. The stage 3 items from [Improvements bundled with V2](#improvements-bundled-with-v2) | Backend tests pass against a local Incus | The repository |
 | **4. Installer** (done 2026-12-20, see [Stage 4 results](#stage-4-results)) | `install.sh`, the single Compose stack with `labnet` and `vm-web-proxy`, `import-template.sh`, `backup.sh` with its nightly timer, restore | A fresh VM goes from nothing to a student opening a remote desktop with one command | A scratch VM |
-| **5. Development host** | Rebuild `172.16.0.34` with the installer. Import all templates. Run the isolation matrix on real VMs. Soak with real use | A week without a network incident. Every template passes its test | Development |
-| **6. Production cutover** | Prepare Windows templates on the current host and export all templates. Run `install.sh` on a **new Hyper-V VM**. Import templates, restore the Postgres dump, run the isolation matrix. Point DNS at the new VM | The matrix passes and one real class has run | A new production VM |
+| **5. Templates** (changed 2026-12-22: no development host and no soak; nested virtualization is known to work on the Hyper-V host, and the cutover keeps DNS rollback) | Import all four templates in a scratch VM and run the template checks (`vite/e2e/templates.spec.ts`) and the isolation matrix | Every template passes its test | A scratch VM |
+| **6. Production cutover** | Prepare Windows templates on the current host and export all templates. Run `install.sh` on a **new Hyper-V VM**. Import templates, restore the Postgres dump. Before DNS moves: `lab-remote.sh check`, the isolation matrix, the template checks and an `iperf` between two VMs. Point DNS at the new VM | The checks pass and one real class has run | A new production VM |
 | **7. Delete** | Remove the old runbook and rewrite the architecture pages. (The old network code, `infra/access`, `infra/gateway`, `infra/opentofu` and the old host scripts already went in stage 3b) | The diff is mostly deletions | The repository |
 
 Stages 1 and 2 need nothing from stage 0 except the go decision, so `labnet`
@@ -853,7 +853,7 @@ Other findings, for stage 4 and the template migration:
   itself reset at the GRUB handover and had to boot with UEFI. Incus's own
   SeaBIOS boots were unaffected.
 - **Not tested:** OpenVAS (9002), which has the same configuration as Kali and
-  no cloud-init, and throughput under Hyper-V (stage 5).
+  no cloud-init, and throughput under Hyper-V (stage 6, before DNS moves).
 
 ## Stage 3b results
 
@@ -962,12 +962,19 @@ nothing else installed), with the Kali and OpenVAS templates from
 ## Open questions
 
 - **One origin for every VM's web UI.** Every web template is served at
-  `https://<domain>:8888`, and the target VM is the `webTargetMachine` cookie,
-  which page scripts can set. A student's page that an admin opens can
-  therefore point the admin's session at another student's VM and read its
-  UI. This predates V2 (found in the stage 4 review). The fix is an origin
-  per VM, for example `<instance>.vm.<domain>` with a wildcard certificate,
-  which needs DNS. Until then, admins should not open students' web UIs.
+  `https://<domain>:8888`. Found in the stage 4 review, predating V2: the
+  target VM was a `webTargetMachine` cookie that page scripts could set, so a
+  student's page that an admin opened could point the admin's session at
+  another student's VM and read its UI. An origin per VM
+  (`<instance>.vm.<domain>`) would fix it, but there is no wildcard DNS.
+  Hardened instead (2026-12-22): the backend signs the target for the user
+  who opened it and sends it HttpOnly, so a page cannot forge, read or plant
+  one; `:8888` refuses service workers; and the way in, `/.virtual-lab/enter`,
+  clears the origin's cache and storage, so a page leaves nothing for the
+  next VM. **Still open:** while two VMs' web UIs are open at once in one
+  browser, the older page can read the newer one, and VM web apps share one
+  cookie jar. Admins should close one student's web UI before opening
+  another's.
 
 - **How to close the macvlan gap.** Closed in stage 3a by
   `restricted.networks.access=none` on the `lab` project, plus `labnet` closing
