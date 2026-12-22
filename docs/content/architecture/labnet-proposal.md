@@ -458,7 +458,11 @@ Gateway; nothing exports or reads them, so only the names carry over.
 
 `labnet` serves them on its Unix socket at `GET /metrics` as
 `labnet_drops_total{port,reason}`, next to `labnet_rx_frames_total`,
-`labnet_tx_frames_total` and `labnet_proxy_connections`. The backend appends
+`labnet_tx_frames_total`, `labnet_access_frames_total{port}` and
+`labnet_proxy_connections`. The Access count is the frames Access sent a VM:
+an SSH terminal or web UI in use. The backend stops a running VM when it stops
+moving and no console is open either, for `settings.instances.idleStopMinutes`
+(60 by default; `backend/src/idle.ts`). The backend appends
 them to its own token-protected `/metrics` in stage 3, so there is one scrape
 target and no new listener on the host. New reasons cover what the V1 Gateway
 did not count: `domain-denied`, `no-server-name`, `private-address`,

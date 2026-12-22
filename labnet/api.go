@@ -134,6 +134,12 @@ func (d *daemon) getMetrics(w http.ResponseWriter, r *http.Request) {
 	for _, p := range ports {
 		fmt.Fprintf(w, "labnet_tx_frames_total{port=%q} %d\n", p.name, p.tx.Load())
 	}
+	fmt.Fprint(w, "# HELP labnet_access_frames_total Frames Access sent to a VM: its sessions in use.\n# TYPE labnet_access_frames_total counter\n")
+	for _, p := range ports {
+		if !p.tun {
+			fmt.Fprintf(w, "labnet_access_frames_total{port=%q} %d\n", p.name, p.fromAccess.Load())
+		}
+	}
 	fmt.Fprintf(w, "# HELP labnet_proxy_connections Open connections through the egress proxy.\n# TYPE labnet_proxy_connections gauge\nlabnet_proxy_connections %d\n", d.proxyConns.Load())
 }
 

@@ -123,6 +123,7 @@ router.patch(
             "settings.limits.vmPerStudent",
             "settings.limits.maxRuntimeHours",
             "settings.instances.defaultRuntimeHours",
+            "settings.instances.idleStopMinutes",
         ];
         if (NON_NEGATIVE_KEYS.includes(key) && (value as number) < 0) {
             return res

@@ -1,8 +1,8 @@
 // -----------------------------------------------------------
 //  [*] Tests — the instance lifecycle on Incus
 //
-//  createInstance, deleteInstance, syncStatuses and the
-//  expiry sweep against a real database, a fake labnet on a
+//  createInstance, deleteInstance, syncStatuses, the expiry
+//  sweep and the idle stop (src/idle.ts) against a real database, a fake labnet on a
 //  Unix socket and a fake Incus: the order of the steps, the
 //  cleanup of every failure, and the per-owner locking that
 //  keeps quotas, slots and host numbers right under
@@ -62,6 +62,7 @@ const fakeIncus = {
 let labnet: Server;
 let policy: { generation: number; body: string } | undefined;
 let refusePolicy = false;
+let metricsText = "";
 
 // --- the app, imported once the environment points at the fakes ------------------
 
@@ -79,6 +80,7 @@ before(async () => {
     labnet = createServer(async (req, res) => {
         const chunks: Buffer[] = [];
         for await (const c of req) chunks.push(Buffer.from(c));
+        if (req.method === "GET" && req.url === "/metrics") return res.writeHead(200).end(metricsText);
         if (req.method === "GET" && req.url === "/policy") {
             return policy ? res.writeHead(200).end(policy.body) : res.writeHead(404).end("{}");
         }
@@ -270,4 +272,45 @@ test("expiry removes the VM, the row and the group, also when the VM is gone alr
     assert.equal(await Instances.removeExpiredInstances(), 2);
     assert.equal(await count("instances"), 0);
     assert.equal(await count("network_groups"), 0);
+});
+
+test("idle stop: a VM whose Access frames stop moving is stopped after the setting, with a reason", { skip: noDatabase }, async () => {
+    const { stopIdleInstances, accessFrames } = await import("../src/idle");
+    assert.deepEqual([...accessFrames('labnet_access_frames_total{port="lnt-a"} 7\nlabnet_rx_frames_total{port="lnt-a"} 9\n')], [["lnt-a", 7]]);
+
+    const busy = await Instances.createInstance("s1", template, profileId);
+    const quiet = await Instances.createInstance("s2", template, profileId);
+    const frames = (b: number, q: number) => {
+        metricsText = `labnet_access_frames_total{port="lnt-${busy.toString(36)}"} ${b}\n` +
+            `labnet_access_frames_total{port="lnt-${quiet.toString(36)}"} ${q}\n`;
+    };
+    const min = 60_000;
+    const t0 = 1_000_000_000;
+
+    frames(10, 5);
+    assert.deepEqual(await stopIdleInstances(t0), []); // first sight starts the clock
+    frames(20, 5);
+    assert.deepEqual(await stopIdleInstances(t0 + 59 * min), []);
+    // No counters (labnet down): nothing is stopped, whatever the clock says.
+    metricsText = "";
+    assert.deepEqual(await stopIdleInstances(t0 + 60 * min), []);
+    frames(30, 5);
+    assert.deepEqual(await stopIdleInstances(t0 + 60 * min), [quiet]);
+
+    const row = (id: number) => db.pool.query("SELECT status, stopped_reason FROM instances WHERE id = $1", [id]).then((r) => r.rows[0]);
+    assert.deepEqual(await row(quiet), { status: "stopped", stopped_reason: "Stopped after 60 min idle" });
+    assert.equal((await row(busy)).status, "running");
+    // Starting it again clears the reason and gives it a fresh window.
+    await Instances.power(quiet, "start");
+    assert.deepEqual(await row(quiet), { status: "running", stopped_reason: null });
+    frames(40, 5);
+    assert.deepEqual(await stopIdleInstances(t0 + 200 * min), []);
+
+    // 0 turns it off.
+    await db.pool.query(`INSERT INTO metadata (key, value) VALUES ('settings.instances.idleStopMinutes', '0')`);
+    try {
+        assert.deepEqual(await stopIdleInstances(t0 + 1000 * min), []);
+    } finally {
+        await db.pool.query(`DELETE FROM metadata WHERE key = 'settings.instances.idleStopMinutes'`);
+    }
 });

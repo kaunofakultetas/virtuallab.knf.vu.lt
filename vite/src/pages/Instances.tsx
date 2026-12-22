@@ -455,6 +455,11 @@ export default function Instances() {
                                                     ] ?? "default"
                                                 }
                                             />
+                                            {instance.status === "stopped" && instance.stopped_reason && (
+                                                <Typography variant="caption" color="text.secondary" sx={{ display: "block" }}>
+                                                    {instance.stopped_reason}
+                                                </Typography>
+                                            )}
                                         </TableCell>
                                         <TableCell>
                                             <Typography variant="body2">

@@ -444,6 +444,7 @@ func (e *Env) get(path string) (*http.Response, []byte) {
 func TestMetrics(t *testing.T) {
 	e := start(t, options{}, standardGroups()...)
 	e.expectBlocked(t, "QUIC", "lnt-a", "quic-denied", udpProbe(e.VM("a"), e.Inet, 443))
+	e.expectReach(t, "access -> a on the session port", tcpProbe(e.Access, e.VM("a"), e.VM("a").IP, sessionPort, 0))
 	resp, body := e.get("/metrics")
 	if ct := resp.Header.Get("Content-Type"); ct != "text/plain; version=0.0.4; charset=utf-8" {
 		t.Fatalf("Content-Type %q", ct)
@@ -454,10 +455,15 @@ func TestMetrics(t *testing.T) {
 		`labnet_rx_frames_total{port="labnet-access"} `,
 		`labnet_tx_frames_total{port="lnt-b"} `,
 		"labnet_proxy_connections 0\n",
+		// Only a's session was used; the idle stop reads this.
+		`labnet_access_frames_total{port="lnt-b"} 0` + "\n",
 	} {
 		if !strings.Contains(string(body), want) {
 			t.Fatalf("no %q in\n%s", want, body)
 		}
+	}
+	if regexp.MustCompile(`labnet_access_frames_total\{port="lnt-a"\} 0\n`).Match(body) {
+		t.Fatalf("a's session frames were not counted:\n%s", body)
 	}
 	// Every sample line is name{labels} value.
 	sample := regexp.MustCompile(`^labnet_[a-z_]+(\{[a-z]+="[a-z0-9-]+"(,[a-z]+="[a-z0-9-]+")*\})? [0-9]+$`)

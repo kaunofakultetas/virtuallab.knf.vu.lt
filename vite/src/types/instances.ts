@@ -27,6 +27,8 @@ export interface Instance {
     // writes the row first so quotas can count in-flight creates, so a row can
     // exist for a while before it describes a real machine.
     provisioning_started_at: string | null;
+    // Why the lab stopped it (idle stop), e.g. "Stopped after 60 min idle".
+    stopped_reason: string | null;
 
     network_group_id: number;
     network_group_slot: number;

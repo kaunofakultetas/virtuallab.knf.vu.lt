@@ -78,7 +78,8 @@ const SLOT_LOCK = 1447838018;
 const SELECT_INSTANCES = `
     SELECT instance.id, instance.owner_id, instance.template_id, instance.name,
            instance.status, instance.created_at, instance.run_until,
-           instance.provisioning_started_at, instance.network_group_id, instance.ip_host,
+           instance.provisioning_started_at, instance.stopped_reason,
+           instance.network_group_id, instance.ip_host,
            network_group.slot AS network_group_slot,
            profile.id AS profile_id, profile.name AS profile_name,
            template.connection_type
@@ -261,7 +262,7 @@ export const Instances = {
             } else {
                 await incus().setState(name, action, action === "stop");
             }
-            await pool.query(`UPDATE instances SET status = $2 WHERE id = $1`, [
+            await pool.query(`UPDATE instances SET status = $2, stopped_reason = NULL WHERE id = $1`, [
                 instanceId,
                 action === "stop" ? "stopped" : "running",
             ]);

@@ -26,11 +26,14 @@ type port struct {
 	tun     bool          // labnet-access: plain read/write on the tun fd
 	peer    atomic.Uint64 // labnet-access: the host's MAC on the link, see setPeer
 
-	rx, tx  atomic.Uint64
-	drops   [nReasons]atomic.Uint64
-	bucket  bucket // touched only by this port's reader
-	dead    atomic.Bool
-	closing atomic.Bool
+	rx, tx atomic.Uint64
+	// Frames Access sent to this VM: an SSH terminal or web UI in use. The
+	// backend stops VMs whose count stops moving (idle stop).
+	fromAccess atomic.Uint64
+	drops      [nReasons]atomic.Uint64
+	bucket     bucket // touched only by this port's reader
+	dead       atomic.Bool
+	closing    atomic.Bool
 
 	log         portLog
 	dnsInflight atomic.Int32

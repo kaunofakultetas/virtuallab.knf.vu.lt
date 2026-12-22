@@ -206,6 +206,11 @@ export function attachSessions(server: Server, app: Handler) {
 }
 
 // Ends every session: for shutdown and tests.
+// The instances with a console session open: in use, for the idle stop.
+export function instancesWithSessions(): Set<number> {
+    return new Set([...sessions.values()].map((s) => s.instanceId));
+}
+
 export function endAllSessions() {
     for (const s of [...sessions.values()]) end(s);
 }

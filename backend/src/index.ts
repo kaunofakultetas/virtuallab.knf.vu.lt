@@ -22,6 +22,7 @@
 //    every 15 s  — instance status sync from Incus (+ orphan VMs)
 //    every 15 s  — Prometheus gauge refresh (pollMetrics)
 //    every 1 m   — expired instance removal
+//    every 1 m   — idle stop (idle.ts)
 // -----------------------------------------------------------
 
 // Shared singletons
@@ -33,6 +34,7 @@ import { logger } from "@/utils/logger";
 import { metadata } from "@/utils/metadata";
 import { initSaml } from "@/utils/saml";
 import { pollMetrics } from "@/utils/metrics-poller";
+import { stopIdleInstances } from "@/idle";
 import { attachSessions, endAllSessions } from "@/sessions";
 
 // Routers, one per mount point above
@@ -315,6 +317,21 @@ async function bootstrap() {
             { preventOverrun: true },
         );
         scheduler.addSimpleIntervalJob(removeExpiredInstancesJob);
+
+        // Stop VMs nobody has used for settings.instances.idleStopMinutes
+        const idleStopJob = new SimpleIntervalJob(
+            { minutes: 1 },
+            new AsyncTask(
+                "idle stop",
+                async () => {
+                    const stopped = await stopIdleInstances();
+                    if (stopped.length > 0) logger.info({ stopped }, "Stopped idle instances");
+                },
+                (err) => logger.error(err, "Failed to stop idle instances"),
+            ),
+            { preventOverrun: true },
+        );
+        scheduler.addSimpleIntervalJob(idleStopJob);
 
         server = app.listen(port, "0.0.0.0", () => {
             logger.info(`Server is running on http://0.0.0.0:${port}`);

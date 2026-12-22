@@ -240,6 +240,9 @@ func (d *daemon) handle(p *port, buf []byte, n int, vlan bool) {
 			copy(frame[0:6], a.To.MAC[:])
 		}
 		if out := ports[a.To.Tap]; out != nil {
+			if p.tun {
+				out.fromAccess.Add(1)
+			}
 			out.write(buf[:n])
 		}
 	case a.Flood != nil:

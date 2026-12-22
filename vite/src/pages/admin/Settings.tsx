@@ -67,6 +67,12 @@ const SETTINGS_META: Record<string, SettingMeta> = {
     // This was absent from this map, so the dialog fell through to its
     // string branch and PATCHed it as text. The backend now type-checks
     // each write against the default's shape, which would reject that.
+    "settings.instances.idleStopMinutes": {
+        label: "Idle stop (minutes)",
+        description:
+            "Stop a running VM after this many minutes with no console, SSH terminal or web UI open. 0 turns it off.",
+        type: "number",
+    },
     "settings.limits.maxRuntimeHours": {
         label: "Maximum runtime (hours)",
         description:

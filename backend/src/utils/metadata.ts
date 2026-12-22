@@ -58,6 +58,8 @@ const defaults: Record<string, MetaValue> = {
     // it: /renew reset run_until to now + default with no cap, so a loop
     // kept a VM forever and the expiry sweeper never reclaimed it.
     "settings.limits.maxRuntimeHours": 24,
+    // Minutes without an open session before a running VM is stopped (idle.ts); 0 is off.
+    "settings.instances.idleStopMinutes": 60,
 };
 
 

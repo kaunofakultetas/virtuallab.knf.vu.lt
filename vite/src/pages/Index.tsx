@@ -398,6 +398,11 @@ function AdminDashboard() {
                                                         ]
                                                     }
                                                 />
+                                                {instance.status === "stopped" && instance.stopped_reason && (
+                                                    <Typography variant="caption" color="text.secondary" sx={{ display: "block" }}>
+                                                        {instance.stopped_reason}
+                                                    </Typography>
+                                                )}
                                             </TableCell>
                                             <TableCell>
                                                 <Typography
@@ -710,6 +715,11 @@ function StudentDashboard() {
                                                 }
                                             />
                                         </Box>
+                                        {instance.status === "stopped" && instance.stopped_reason && (
+                                            <Typography variant="caption" color="text.secondary" sx={{ display: "block" }}>
+                                                {instance.stopped_reason}
+                                            </Typography>
+                                        )}
                                         <Typography
                                             variant="body2"
                                             color={

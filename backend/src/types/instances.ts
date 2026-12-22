@@ -28,6 +28,8 @@ export interface Instance {
     // Non-NULL only while the VM is being built and started. The row is
     // written first, so quotas and addresses see an in-flight create.
     provisioning_started_at: Date | null;
+    // Why the lab stopped it (idle.ts), shown to the owner; null otherwise.
+    stopped_reason: string | null;
 
     network_group_id: number;
     network_group_slot: number;
