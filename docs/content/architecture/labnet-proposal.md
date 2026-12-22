@@ -780,7 +780,7 @@ current one keeps running until the switch.
 | **3. Backend** (3a done 2026-12-19: Incus client, migrations, policy push. 3b done 2026-12-19: VMs on Incus, V1 network and Proxmox deleted, see [Stage 3b results](#stage-3b-results). 3c done 2026-12-19: browser sessions, Guacamole deleted, the stage 3 UI, see [Stage 3c results](#stage-3c-results)) | Incus client in place of the Proxmox client. MAC and address allocation. Snapshot push. Schema changes. Template form lists Incus images. Per-VM traffic view in the admin UI. Delete the mode switch. The stage 3 items from [Improvements bundled with V2](#improvements-bundled-with-v2) | Backend tests pass against a local Incus | The repository |
 | **4. Installer** (done 2026-12-20, see [Stage 4 results](#stage-4-results)) | `install.sh`, the single Compose stack with `labnet` and `vm-web-proxy`, `import-template.sh`, `backup.sh` with its nightly timer, restore | A fresh VM goes from nothing to a student opening a remote desktop with one command | A scratch VM |
 | **5. Templates** (changed 2026-12-22: no development host and no soak; nested virtualization is known to work on the Hyper-V host, and the cutover keeps DNS rollback) | Import all four templates in a scratch VM and run the template checks (`vite/e2e/templates.spec.ts`) and the isolation matrix | Every template passes its test | A scratch VM |
-| **6. Production cutover** | Prepare Windows templates on the current host and export all templates. Run `install.sh` on a **new Hyper-V VM**. Import templates, restore the Postgres dump. Before DNS moves: `lab-remote.sh check`, the isolation matrix, the template checks and an `iperf` between two VMs. Point DNS at the new VM | The checks pass and one real class has run | A new production VM |
+| **6. Production cutover** | Prepare Windows templates on the current host and export all templates. Run `install.sh` on a **new Hyper-V VM**. Import templates, then production's templates, lab profiles and admins (`dev-remote.sh dump-config`, taken 2026-12-22 into `v2-templates/production-config/`; migrations 002–004 were checked against it. The database is not copied: students come back on their first SSO login). Before DNS moves: `lab-remote.sh check`, the isolation matrix, the template checks and an `iperf` between two VMs. Point DNS at the new VM | The checks pass and one real class has run | A new production VM |
 | **7. Delete** | Remove the old runbook and rewrite the architecture pages. (The old network code, `infra/access`, `infra/gateway`, `infra/opentofu` and the old host scripts already went in stage 3b) | The diff is mostly deletions | The repository |
 
 Stages 1 and 2 need nothing from stage 0 except the go decision, so `labnet`
@@ -788,7 +788,8 @@ work can start while templates are being tested. Stage 3 can overlap stage 2.
 
 **Rollback.** The current production VM is never modified. Until it is
 switched off, rolling back is pointing DNS at it again. Little data moves:
-users, profiles and templates. Student VMs are short-lived and are not
+templates, lab profiles and the admins, not the database. Students come back
+on their first SSO login. Student VMs are short-lived and are not
 migrated, so the switch happens when none are needed. The old VM is deleted
 only after stage 7.
 

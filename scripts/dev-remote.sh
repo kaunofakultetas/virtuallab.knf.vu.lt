@@ -32,6 +32,7 @@ Commands:
   groups            List persisted network groups and their allocations.
   group-errors      Non-active groups with last_error, and failed apply attempts.
   templates         List templates and how students connect to them.
+  dump-config       Templates, lab profiles and admins as SQL inserts, for V2 (stdout).
   template-configs  Firmware, machine, disk and NIC lines of templates and build images.
   export-disk <vmid>
                     Stream a guest's boot disk to stdout, zstd-compressed.
@@ -156,6 +157,19 @@ cmd_templates() {
     in_ct "docker compose exec -T virtual-lab-postgres sh -c '\''psql -U \"\$POSTGRES_USER\" -d \"\$POSTGRES_DB\" -c \"SELECT id, type, name, proxmox_id, nic_model, visible_to_students, connection_type, connection_config FROM templates ORDER BY id\"'\''"
 }
 
+# What V2 takes from production instead of the whole database: templates,
+# lab profiles, which templates each profile offers, its allowed web domains,
+# and the admins (with their password hash; SSO admins have none). Students
+# come back on their first SSO login. Data only, as inserts. Read-only; the
+# output holds password hashes, so keep it out of git.
+cmd_dump_config() {
+    in_ct "docker compose exec -T virtual-lab-postgres sh -c '\''pg_dump -U \"\$POSTGRES_USER\" -d \"\$POSTGRES_DB\" --data-only --column-inserts --no-owner -t templates -t lab_profiles -t lab_profile_templates -t allowed_web_domains'\''"
+    in_ct "docker compose exec -T virtual-lab-postgres sh -c '\''psql -At -U \"\$POSTGRES_USER\" -d \"\$POSTGRES_DB\"'\''" <<'SQL'
+SELECT format('INSERT INTO public.users (vu_id, password, role) VALUES (%L, %L, ''admin'') ON CONFLICT (vu_id) DO UPDATE SET role = ''admin'';', vu_id, password)
+FROM users WHERE role = 'admin' ORDER BY vu_id;
+SQL
+}
+
 # The qm config lines that decide how a template boots elsewhere, for every
 # template and every 1xx build image, plus the LVs behind them. Read-only.
 cmd_template_configs() {
@@ -244,6 +258,7 @@ main() {
         groups) cmd_groups ;;
         group-errors) cmd_group_errors ;;
         templates) cmd_templates ;;
+        dump-config) cmd_dump_config ;;
         template-configs) cmd_template_configs ;;
         export-disk) cmd_export_disk "$@" ;;
         instances) cmd_instances ;;
