@@ -124,8 +124,8 @@ In the admin UI, **Templates** → **Create template**:
 - **Image alias:** pick the image. The list shows its firmware and size.
 - **CPU, Memory (MiB):** 2 and 4096 unless set.
 - **Connection type:** **SSH terminal** for a shell, **Screen (SPICE)** for a
-  desktop. For SSH, leave the username and password at their default,
-  "Connecting user ID": in V2 it means `user` with the VM's own password.
+  desktop. Leave **Login username** and **Login password** at "The VM's
+  own": user `user` with the password cloud-init sets.
 
 The template is hidden from students until **Visible to students** is turned
 on in **Edit**.

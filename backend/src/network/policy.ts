@@ -6,8 +6,9 @@
 //  reach, and which groups may talk to each other; plus the
 //  admin listing of groups.
 //
-//  Both are edited here and nowhere else, so validation
-//  lives in one place. Every change requests a labnet sync.
+//  The lab-profile form, which replaces a profile's whole
+//  domain list, validates in lab-profiles.zod.ts with the
+//  same cap (MAX_DOMAINS). Every change requests a labnet sync.
 //
 //  Used by:
 //    - network.route.ts — the network admin endpoints
@@ -19,6 +20,13 @@ import { requestSync } from "@/labnet";
 import { z } from "zod";
 
 export class NetworkPolicyError extends Error {}
+
+// labnet refuses a policy with more allowed domains in one group than this
+// (labnet/policy.go maxDomains): the WHOLE policy, so one profile over it
+// would stop every policy change from reaching the network.
+export const MAX_DOMAINS = 500;
+
+export class DomainLimitError extends Error {}
 
 
 
@@ -33,13 +41,12 @@ export class NetworkPolicyError extends Error {}
 //
 // A hostname, not a URL and not a pattern.
 //
-// Squid is handed these as `dstdomain` and
-// `ssl::server_name` values with a leading dot for
-// subdomain matches, so anything carrying a scheme, a path,
+// labnet matches these against a connection's TLS server
+// name or HTTP Host, so anything carrying a scheme, a path,
 // a port or a wildcard would either widen the allowlist or
-// fail to parse on the Gateway — after the apply, where it
-// is expensive to discover. Matches the database CHECK
-// constraints rather than restating them loosely.
+// make labnet refuse the whole policy — after the push,
+// where it is expensive to discover. Matches the database
+// CHECK constraints rather than restating them loosely.
 //
 // Used by:
 //   - network.route.ts — validating POST bodies
@@ -112,7 +119,9 @@ export async function listAllowedDomains(profileId: number): Promise<AllowedWebD
 //
 // Upserts rather than inserts, so re-adding a domain to
 // flip `include_subdomains` is not a conflict an admin has
-// to resolve by deleting first.
+// to resolve by deleting first. A new domain past
+// MAX_DOMAINS is refused (DomainLimitError); the profile
+// row is locked so two adds cannot both take the last place.
 //
 // Used by:
 //   - network.route.ts — POST .../domains
@@ -122,16 +131,34 @@ export async function addAllowedDomain(
     profileId: number,
     input: z.infer<typeof allowedDomainSchema>,
 ): Promise<AllowedWebDomain> {
-    const result = await pool.query<AllowedWebDomain>(
-        `INSERT INTO allowed_web_domains (profile_id, domain, include_subdomains)
-         VALUES ($1, $2, $3)
-         ON CONFLICT (profile_id, domain) DO UPDATE
-         SET include_subdomains = EXCLUDED.include_subdomains
-         RETURNING profile_id, domain, include_subdomains`,
-        [profileId, input.domain, input.include_subdomains],
-    );
-    requestSync();
-    return result.rows[0];
+    const client = await pool.connect();
+    try {
+        await client.query("BEGIN");
+        await client.query("SELECT 1 FROM lab_profiles WHERE id = $1 FOR UPDATE", [profileId]);
+        const { rows: [count] } = await client.query<{ others: number }>(
+            `SELECT count(*)::int AS others FROM allowed_web_domains WHERE profile_id = $1 AND domain <> $2`,
+            [profileId, input.domain],
+        );
+        if (count.others >= MAX_DOMAINS) {
+            throw new DomainLimitError(`A profile allows at most ${MAX_DOMAINS} domains`);
+        }
+        const result = await client.query<AllowedWebDomain>(
+            `INSERT INTO allowed_web_domains (profile_id, domain, include_subdomains)
+             VALUES ($1, $2, $3)
+             ON CONFLICT (profile_id, domain) DO UPDATE
+             SET include_subdomains = EXCLUDED.include_subdomains
+             RETURNING profile_id, domain, include_subdomains`,
+            [profileId, input.domain, input.include_subdomains],
+        );
+        await client.query("COMMIT");
+        requestSync();
+        return result.rows[0];
+    } catch (err) {
+        await client.query("ROLLBACK");
+        throw err;
+    } finally {
+        client.release();
+    }
 }
 
 

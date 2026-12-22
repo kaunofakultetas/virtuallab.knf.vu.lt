@@ -165,9 +165,9 @@ test("create: reserve, build, tell labnet, start", { skip: noDatabase }, async (
     // The address is derived; the password is not in any listing.
     const read = await Instances.getById(id);
     assert.equal(read?.ipv4, "10.200.0.2");
-    assert.equal("vm_password" in (read ?? {}), false);
-    assert.equal((await Instances.getAll()).some((i) => "vm_password" in i), false);
-    assert.equal(await Instances.getPassword(id), row.vm_password);
+    assert.equal("vm_login" in (read ?? {}), false);
+    assert.equal((await Instances.getAll()).some((i) => "vm_login" in i), false);
+    assert.deepEqual(await Instances.getLogin(id), { user: "user", password: row.vm_password });
 });
 
 for (const [what, set] of [
@@ -312,5 +312,23 @@ test("idle stop: a VM whose Access frames stop moving is stopped after the setti
         assert.deepEqual(await stopIdleInstances(t0 + 1000 * min), []);
     } finally {
         await db.pool.query(`DELETE FROM metadata WHERE key = 'settings.instances.idleStopMinutes'`);
+    }
+});
+
+test("a profile's allowed domains stop at labnet's limit, so one profile cannot make labnet refuse the policy", { skip: noDatabase }, async () => {
+    const { addAllowedDomain, DomainLimitError, MAX_DOMAINS } = await import("../src/network/policy");
+    await db.pool.query(
+        `INSERT INTO allowed_web_domains (profile_id, domain)
+         SELECT $1, 'd' || n || '.example' FROM generate_series(1, $2::int) AS n`,
+        [profileId, MAX_DOMAINS],
+    );
+    try {
+        await assert.rejects(addAllowedDomain(profileId, { domain: "one-more.example", include_subdomains: true }), DomainLimitError);
+        // A domain already on the list can still be changed.
+        assert.deepEqual(await addAllowedDomain(profileId, { domain: "d1.example", include_subdomains: false }),
+            { profile_id: profileId, domain: "d1.example", include_subdomains: false });
+        assert.equal(await count("allowed_web_domains"), MAX_DOMAINS);
+    } finally {
+        await db.pool.query("DELETE FROM allowed_web_domains WHERE profile_id = $1", [profileId]);
     }
 });

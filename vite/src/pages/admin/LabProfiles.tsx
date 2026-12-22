@@ -54,6 +54,7 @@ interface ProfileFormValues {
     name: string;
     description: string;
     allow_same_group: boolean;
+    allow_spoofing: boolean;
     domains: AllowedWebDomain[];
     template_ids: number[];
 }
@@ -62,6 +63,7 @@ const emptyValues: ProfileFormValues = {
     name: "",
     description: "",
     allow_same_group: true,
+    allow_spoofing: false,
     domains: [],
     template_ids: [],
 };
@@ -122,6 +124,7 @@ export default function LabProfiles() {
             name: profile.name,
             description: profile.description ?? "",
             allow_same_group: profile.allow_same_group,
+            allow_spoofing: profile.allow_spoofing,
             domains: profile.domains.map((domain) => ({ ...domain })),
             template_ids: profile.templates.map((template) => Number(template.id)),
         });
@@ -315,6 +318,18 @@ export default function LabProfiles() {
                                 />
                             }
                             label="Allow communication between this user's VMs in the lab"
+                        />
+                        <FormControlLabel
+                            control={
+                                <Switch
+                                    checked={values.allow_spoofing}
+                                    onChange={(event) => setValues((current) => ({
+                                        ...current,
+                                        allow_spoofing: event.target.checked,
+                                    }))}
+                                />
+                            }
+                            label="Allow address spoofing between them (ARP and MITM labs)"
                         />
 
                         <Stack

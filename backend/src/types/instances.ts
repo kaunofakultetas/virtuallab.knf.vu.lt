@@ -41,7 +41,7 @@ export interface Instance {
     connection_type: ConnectionType | null;
 
     // Only on GET /instances/:id, for the owner or an admin.
-    vm_password?: string;
+    vm_login?: { user: string; password: string };
 }
 
 export type CreateInstanceDTO = {

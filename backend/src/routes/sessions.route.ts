@@ -42,17 +42,6 @@ import { logger } from "@/utils/logger";
 
 const router = Router();
 
-// A template's SSH login. The "creatorId"/"userId" placeholders (from V1,
-// where they meant the student's own ID) now mean the VM's own account:
-// user "user" with the VM's generated password, which is also what a
-// template without credentials gets.
-export function sshCredentials(cfg: SshConnectionConfig, vmPassword: string): { user: string; password: string } {
-    const placeholder = (v: string | undefined) => v === "creatorId" || v === "userId";
-    return {
-        user: placeholder(cfg.username) || !cfg.username ? "user" : cfg.username,
-        password: placeholder(cfg.password) || cfg.password === undefined ? vmPassword : cfg.password,
-    };
-}
 
 // The web UI's target VM, in the webTargetMachine cookie. Every web VM shares
 // the one :8888 origin (there is no wildcard DNS for an origin per VM), so a
@@ -197,7 +186,7 @@ router.all("/ssh-auth", isAuthenticated, async (req, res) => {
     if (found.template?.connection_type !== "ssh") return res.status(403).end();
 
     const cfg = (found.template.connection_config ?? {}) as SshConnectionConfig;
-    const { user, password } = sshCredentials(cfg, (await Instances.getPassword(found.instance.id)) ?? "");
+    const { user, password } = (await Instances.getLogin(found.instance.id))!;
     res.setHeader("X-Target-Host", `${found.instance.ipv4}:${cfg.port ?? 22}`);
     res.setHeader("X-Target-User", user);
     res.setHeader("X-Target-Password", password);

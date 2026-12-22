@@ -555,7 +555,7 @@ function StudentDashboard() {
         const result = await copyInstancePassword(instance.id);
         setSnackbar(
             result.ok
-                ? { message: "Password copied — log in as user", severity: "success" }
+                ? { message: result.message, severity: "success" }
                 : { message: result.message, severity: "error" },
         );
     };
@@ -782,7 +782,7 @@ function StudentDashboard() {
                                                         <MonitorOutlinedIcon fontSize="small" />
                                                     </IconButton>
                                                 </Tooltip>
-                                                <Tooltip title="Copy VM password (user: user)">
+                                                <Tooltip title="Copy the VM's login password">
                                                     <IconButton
                                                         size="small"
                                                         onClick={() =>

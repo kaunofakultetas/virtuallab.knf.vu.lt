@@ -11,6 +11,7 @@
 // -----------------------------------------------------------
 
 import z from "zod";
+import { MAX_DOMAINS } from "@/network/policy";
 
 // RFC-ish hostname: dot-separated labels, 253 chars max, last label
 // starts with a letter (rejects bare IPs).
@@ -32,9 +33,10 @@ const profileFields = {
     name: z.string().trim().min(1).max(255),
     description: z.string().trim().max(5000).optional(),
     allow_same_group: z.boolean().optional().default(true),
+    allow_spoofing: z.boolean().optional().default(false),
     domains: z
         .array(allowedWebDomainSchema)
-        .max(500)
+        .max(MAX_DOMAINS)
         .refine(
             (domains) =>
                 new Set(domains.map(({ domain }) => domain)).size ===
@@ -62,6 +64,7 @@ export const updateLabProfileSchema = z
         name: profileFields.name.optional(),
         description: profileFields.description,
         allow_same_group: z.boolean().optional(),
+        allow_spoofing: z.boolean().optional(),
         domains: profileFields.domains.optional(),
         template_ids: profileFields.template_ids.optional(),
     })

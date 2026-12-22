@@ -225,13 +225,14 @@ export const LabProfiles = {
         try {
             await client.query("BEGIN");
             const result = await client.query<LabProfileRow>(
-                `INSERT INTO lab_profiles (name, description, allow_same_group)
-                 VALUES ($1, $2, $3)
+                `INSERT INTO lab_profiles (name, description, allow_same_group, allow_spoofing)
+                 VALUES ($1, $2, $3, $4)
                  RETURNING *`,
                 [
                     input.name,
                     input.description || null,
                     input.allow_same_group ?? true,
+                    input.allow_spoofing ?? false,
                 ],
             );
             const profile = result.rows[0];
@@ -271,6 +272,7 @@ export const LabProfiles = {
                  SET name = COALESCE($2, name),
                      description = CASE WHEN $3::boolean THEN $4 ELSE description END,
                      allow_same_group = COALESCE($5, allow_same_group),
+                     allow_spoofing = COALESCE($6, allow_spoofing),
                      updated_at = NOW()
                  WHERE id = $1`,
                 [
@@ -279,6 +281,7 @@ export const LabProfiles = {
                     input.description !== undefined,
                     input.description || null,
                     input.allow_same_group ?? null,
+                    input.allow_spoofing ?? null,
                 ],
             );
             if (input.domains !== undefined) {
@@ -288,7 +291,7 @@ export const LabProfiles = {
                 await replaceTemplates(client, id, input.template_ids);
             }
             await client.query("COMMIT");
-            requestSync(); // allow_same_group and the allowlist are labnet policy
+            requestSync(); // allow_same_group, allow_spoofing and the allowlist are labnet policy
             return LabProfiles.getById(id);
         } catch (error) {
             await client.query("ROLLBACK");

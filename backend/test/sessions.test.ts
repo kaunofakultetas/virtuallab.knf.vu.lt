@@ -285,9 +285,10 @@ test("ssh-auth answers a check that carries a websocket's Upgrade header", { ski
 });
 
 test("an SSH template's own login is kept", { skip: noDatabase }, async () => {
-    const { sshCredentials } = await import("../src/routes/sessions.route");
-    assert.deepEqual(sshCredentials({ username: "kali", password: "kali" }, "pw"), { user: "kali", password: "kali" });
-    assert.deepEqual(sshCredentials({}, "pw"), { user: "user", password: "pw" });
+    const { vmLogin } = await import("../src/controllers/instances.controller");
+    assert.deepEqual(vmLogin({ username: "kali", password: "kali" }, "pw"), { user: "kali", password: "kali" });
+    assert.deepEqual(vmLogin({}, "pw"), { user: "user", password: "pw" });
+    assert.deepEqual(vmLogin({ username: "creatorId", password: "userId" }, "pw"), { user: "user", password: "pw" });
 });
 
 test("proxy-auth sends the :8888 proxy to the web template's port", { skip: noDatabase }, async () => {

@@ -160,14 +160,14 @@ router.get(
                 }
 
                 const id = parseInt(req.params.instanceId as string);
-                Promise.all([Instances.getById(id), Instances.getPassword(id)])
-                    .then(([instance, vm_password]) => {
+                Promise.all([Instances.getById(id), Instances.getLogin(id)])
+                    .then(([instance, vm_login]) => {
                         if (!instance) {
                             res.status(404).json({
                                 message: "Instance not found",
                             });
                         } else {
-                            res.json({ ...instance, vm_password });
+                            res.json({ ...instance, vm_login });
                         }
                     })
                     .catch((err) => {

@@ -40,9 +40,9 @@ No longer needed:
 - **The QEMU guest agent.** Addresses come from `labnet`.
 - **cloudbase-init.** The Windows templates do not use cloud-init. The
   backend sends every VM a cloud-init seed with user `user` and a random
-  password, but Windows ignores it. The **Password** button on the console
-  page copies that password, which is not the Windows login: tell students
-  to use `knf`/`knf`.
+  password, but Windows ignores it. So the template carries the fixed login
+  (`knf`/`knf`, set by migration 006 for the production templates), and the
+  **Password** buttons copy that one.
 
 The serial view on the console page has no login on Windows: the serial
 login comes from cloud-init, which Windows does not run.
@@ -140,8 +140,9 @@ an image.
 ## Register it
 
 In the admin UI, **Templates** → **Create template**: pick the image alias,
-set **Connection type** to **Screen (SPICE)**, and size the VM (2 CPUs and
-4096 MiB unless set). The template is hidden from students until **Visible
+set **Connection type** to **Screen (SPICE)**, set **Login username** and
+**Login password** to **Custom** with the image's account (for example
+`knf`/`knf`), and size the VM (2 CPUs and 4096 MiB unless set). The template is hidden from students until **Visible
 to students** is turned on in **Edit**.
 
 ## Test it

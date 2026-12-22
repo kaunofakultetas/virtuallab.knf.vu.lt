@@ -4,11 +4,11 @@
 //  The shared form both template admin pages drive:
 //  identity, image (picked from the Incus host's images, or
 //  typed) and size on top, then connection settings that
-//  swap with the connection type (console has none). SSH
-//  credential fields use the
-//  three-way mode selects — "creatorId" and "userId" are
-//  placeholders the BACKEND resolves to real IDs when a
-//  session opens; only "custom" stores a literal value.
+//  swap with the connection type. Console and SSH templates
+//  carry the guest's login: "userId" is a placeholder the
+//  BACKEND resolves to the VM's own login (user "user", its
+//  generated password); "custom" stores a fixed one, which a
+//  Windows image needs because it ignores cloud-init.
 //
 //  Fully controlled: the parent owns TemplateFormValues and
 //  receives partial changes through onChange.
@@ -265,19 +265,27 @@ export function TemplateFormDialog({
                     </TextField>
 
                     {values.connection_type === "ssh" && (
+                        <TextField
+                            label="SSH port"
+                            value={values.ssh_port}
+                            onChange={(e) => onChange({ ssh_port: e.target.value })}
+                            placeholder="22"
+                            fullWidth
+                            size="small"
+                            type="number"
+                            slotProps={{ htmlInput: { min: 1, max: 65535 } }}
+                        />
+                    )}
+
+                    {/* The guest's login: the SSH terminal uses it, and the
+                        Password buttons copy it. "The VM's own" is user
+                        "user" with the VM's generated password (cloud-init);
+                        an image that ignores cloud-init (Windows) needs its
+                        fixed login here. */}
+                    {values.connection_type !== "web" && (
                         <>
                             <TextField
-                                label="SSH port"
-                                value={values.ssh_port}
-                                onChange={(e) => onChange({ ssh_port: e.target.value })}
-                                placeholder="22"
-                                fullWidth
-                                size="small"
-                                type="number"
-                                slotProps={{ htmlInput: { min: 1, max: 65535 } }}
-                            />
-                            <TextField
-                                label="SSH username"
+                                label="Login username"
                                 value={values.ssh_username_mode}
                                 onChange={(e) =>
                                     onChange({ ssh_username_mode: e.target.value as SshCredentialMode })
@@ -286,8 +294,7 @@ export function TemplateFormDialog({
                                 fullWidth
                                 size="small"
                             >
-                                <MenuItem value="creatorId">Machine creator ID</MenuItem>
-                                <MenuItem value="userId">Connecting user ID</MenuItem>
+                                <MenuItem value="userId">The VM&apos;s own (user)</MenuItem>
                                 <MenuItem value="custom">Custom</MenuItem>
                             </TextField>
                             {values.ssh_username_mode === "custom" && (
@@ -300,7 +307,7 @@ export function TemplateFormDialog({
                                 />
                             )}
                             <TextField
-                                label="SSH password"
+                                label="Login password"
                                 value={values.ssh_password_mode}
                                 onChange={(e) =>
                                     onChange({ ssh_password_mode: e.target.value as SshCredentialMode })
@@ -309,8 +316,7 @@ export function TemplateFormDialog({
                                 fullWidth
                                 size="small"
                             >
-                                <MenuItem value="creatorId">Machine creator ID</MenuItem>
-                                <MenuItem value="userId">Connecting user ID</MenuItem>
+                                <MenuItem value="userId">The VM&apos;s own (generated)</MenuItem>
                                 <MenuItem value="custom">Custom</MenuItem>
                             </TextField>
                             {values.ssh_password_mode === "custom" && (

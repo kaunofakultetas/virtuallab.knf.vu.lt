@@ -113,6 +113,7 @@ test("migration 004 makes RDP templates screens and forgets Guacamole", { skip: 
         await q("INSERT INTO users (vu_id, role, guac_password) VALUES ('s1', 'student', 'g')");
         await q(`INSERT INTO templates (type, name, image, connection_type, connection_config) VALUES
                  ('student_vm', 'win', 'w', 'guacamole', '{"username":"creatorId","password":"userId"}'),
+                 ('student_vm', 'win10', 'win10-vulnbox-template', 'guacamole', '{"username":"knf","password":"knf"}'),
                  ('student_vm', 'kali', 'k', 'ssh', '{"port":22}')`);
         await q(`INSERT INTO metadata (key, value) VALUES ('settings.guacamole.requestTimeoutMs', '10000')`);
 
@@ -122,6 +123,8 @@ test("migration 004 makes RDP templates screens and forgets Guacamole", { skip: 
         assert.deepEqual(templates, [
             { name: "kali", connection_type: "ssh", connection_config: { port: 22 } },
             { name: "win", connection_type: "console", connection_config: {} },
+            // 006: Windows ignores cloud-init, so its fixed login is what students need.
+            { name: "win10", connection_type: "console", connection_config: { username: "knf", password: "knf" } },
         ]);
         await q(`INSERT INTO templates (type, name, image) VALUES ('student_vm', 'plain', 'p')`);
         assert.equal((await q("SELECT connection_type FROM templates WHERE name = 'plain'")).rows[0].connection_type, "console");

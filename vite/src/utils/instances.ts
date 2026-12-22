@@ -28,9 +28,7 @@ type CopyIpResult =
     | { ok: true; ip: string }
     | { ok: false; message: string };
 
-type CopyPasswordResult =
-    | { ok: true }
-    | { ok: false; message: string };
+type CopyPasswordResult = { ok: boolean; message: string };
 
 
 
@@ -207,9 +205,11 @@ export async function copyInstanceIp(instance: Instance): Promise<CopyIpResult> 
 // copyInstancePassword
 // -----------------------------------------------------------
 //
-// The VM login password (user `user`) is not in the list
-// rows, so this fetches GET /instances/:id, which carries it
-// for the owner or an admin, and puts it on the clipboard.
+// The VM's login is not in the list rows, so this fetches
+// GET /instances/:id, which carries it (vm_login) for the
+// owner or an admin, and puts its password on the
+// clipboard. The message names the user to log in as: "user"
+// for most VMs, a template's fixed login (Windows: knf).
 //
 // Used by:
 //   - pages/Index.tsx, pages/Instances.tsx,
@@ -220,12 +220,12 @@ export async function copyInstanceIp(instance: Instance): Promise<CopyIpResult> 
 export async function copyInstancePassword(id: Instance["id"]): Promise<CopyPasswordResult> {
     try {
         const { data } = await axios.get<Instance>(`/api/instances/${id}`);
-        if (!data.vm_password) return { ok: false, message: "This VM has no password." };
+        if (!data.vm_login) return { ok: false, message: "This VM has no password." };
         // ponytail: clipboard write after an await relies on the browser's
         // transient-activation window (fine in Chrome/Firefox); Safari may
         // refuse — a ClipboardItem with a promise would cover it.
-        await navigator.clipboard.writeText(data.vm_password);
-        return { ok: true };
+        await navigator.clipboard.writeText(data.vm_login.password);
+        return { ok: true, message: `Password copied — log in as ${data.vm_login.user}` };
     } catch (err) {
         return { ok: false, message: getErrorMessage(err, "Failed to copy password.") };
     }

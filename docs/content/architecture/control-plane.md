@@ -84,8 +84,10 @@ sequenceDiagram
   keeps no state of its own about what is live.
 - **When.** At boot and every 10 seconds, and right after each change:
   instance create (before the VM starts) and delete, an allowlist edit, a
-  peering edit, a profile's flags, a template's connection settings. A push
-  after a change is fire-and-forget; if it fails, the next tick retries.
+  peering edit, a profile's flags, a template's connection settings. Most
+  changes do not wait for that push; if it fails, the next tick retries.
+  Removing an allowed domain or a peering does wait, so a revocation is in
+  `labnet` before the API answers.
 - **One at a time.** Syncs are chained, so an older snapshot is never pushed
   after a newer one.
 - **Generation.** `labnet` refuses a different snapshot whose generation is

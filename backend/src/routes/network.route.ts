@@ -24,6 +24,7 @@ import {
     addAllowedDomain,
     addGroupPeering,
     allowedDomainSchema,
+    DomainLimitError,
     listAllowedDomains,
     listGroupPeerings,
     listGroups,
@@ -139,6 +140,7 @@ router.post("/profiles/:profileId/domains", isAuthenticated, isAdmin, async (req
     try {
         return res.status(201).json(await addAllowedDomain(profileId.data, parsed.data));
     } catch (error) {
+        if (error instanceof DomainLimitError) return res.status(409).json({ error: error.message });
         // 23503 = foreign-key violation — the profile does not exist.
         if ((error as { code?: string }).code === "23503") {
             return res.status(404).json({ error: "Lab profile not found" });

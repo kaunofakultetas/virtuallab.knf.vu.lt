@@ -24,6 +24,9 @@ export type LabProfile = {
     name: string;
     description: string | null;
     allow_same_group: boolean;
+    // Lets a VM use another address in its group's /24 and answer ARP for it
+    // (switched traffic only), for ARP/MITM labs; labnet decide.go.
+    allow_spoofing: boolean;
     is_default: boolean;
     domains: AllowedWebDomain[];
     templates: Template[];
@@ -35,6 +38,7 @@ export type CreateLabProfileDTO = {
     name: string;
     description?: string;
     allow_same_group?: boolean;
+    allow_spoofing?: boolean;
     domains?: AllowedWebDomain[];
     template_ids?: number[];
 };

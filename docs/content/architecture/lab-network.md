@@ -159,8 +159,8 @@ each other.
 ### `allow_spoofing`, per lab profile
 
 Whether VMs may use addresses other than their own, for ARP poisoning and
-man-in-the-middle exercises. Off by default. It is not in the admin UI or the
-API yet: set `lab_profiles.allow_spoofing` in the database.
+man-in-the-middle exercises. Off by default; set with the profile form's
+spoofing switch in the admin UI.
 
 - **Off:** a VM may only use its own address, in IP and in ARP.
 - **On:** frames switched *within the group* may use any host address of the

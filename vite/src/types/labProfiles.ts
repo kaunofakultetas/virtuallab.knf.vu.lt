@@ -21,6 +21,7 @@ export interface LabProfile {
     name: string;
     description: string | null;
     allow_same_group: boolean;
+    allow_spoofing: boolean;
     is_default: boolean;
     domains: AllowedWebDomain[];
     templates: Template[];

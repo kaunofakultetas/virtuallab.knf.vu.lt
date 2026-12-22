@@ -30,8 +30,12 @@ settings.
 
 | Connection type | Label in the UI | What the student gets |
 | --- | --- | --- |
-| `console` | Screen (SPICE) | The VM's own screen, through the Incus API. The student logs in at the VM's login screen. No network path or remote-desktop server is involved |
-| `ssh` | SSH terminal | A terminal in the browser over real SSH, through `ssh-bridge`. Settings: port (default 22), username and password. Left empty, or set to "Machine creator ID" or "Connecting user ID", they mean the VM's own login: user `user` with the VM's generated password |
+| `console` | Screen (SPICE) | The VM's own screen, through the Incus API. The student logs in at the VM's login screen. No network path or remote-desktop server is involved. Settings: the login username and password, which the **Password** buttons copy |
+| `ssh` | SSH terminal | A terminal in the browser over real SSH, through `ssh-bridge`. Settings: port (default 22), and the login username and password |
+
+The login is "The VM's own" by default: user `user` with the VM's generated
+password, which cloud-init sets. An image that ignores cloud-init, such as
+Windows, needs its fixed login set as **Custom** instead.
 | `web` | Web UI | The VM's web interface through the `:8888` proxy. Settings: protocol (`https` by default, or `http`) and port (default 443, or 80 for `http`) |
 
 Every VM also has a serial console (`ttyS0`) on the console page, as a

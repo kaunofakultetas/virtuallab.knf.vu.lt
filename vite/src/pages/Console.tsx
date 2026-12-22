@@ -13,8 +13,9 @@
 //  then connect to /api/instances/:id/console/:sid. SSH goes
 //  to /ssh/:id, which the endpoint checks with the backend
 //  before handing it to the ssh-bridge. Every view needs the
-//  guest's own login: user "user" and the VM's password,
-//  which the bar copies.
+//  guest's own login (vm_login: user "user" and the VM's
+//  password, or a template's fixed login), which the bar
+//  copies.
 //
 //  Used by:
 //    - router.tsx — /console/:id, outside PageLayout
@@ -83,10 +84,10 @@ export default function Console() {
     const closed = useCallback((reason: string) => setConn({ key, error: reason }), [key]);
 
     const copyPassword = async () => {
-        if (!instance?.vm_password) return;
+        if (!instance?.vm_login) return;
         try {
-            await navigator.clipboard.writeText(instance.vm_password);
-            setCopied("Password copied — log in as user");
+            await navigator.clipboard.writeText(instance.vm_login.password);
+            setCopied(`Password copied — log in as ${instance.vm_login.user}`);
         } catch {
             setCopied("The browser refused the clipboard");
         }
@@ -116,9 +117,9 @@ export default function Console() {
                         Ctrl+Alt+Del
                     </Button>
                 )}
-                <Tooltip title="Copy the VM password (user: user)">
+                <Tooltip title={`Copy the VM's login password (user: ${instance?.vm_login?.user ?? "user"})`}>
                     <span>
-                        <Button size="small" startIcon={<KeyOutlined />} disabled={!instance?.vm_password} onClick={copyPassword}>
+                        <Button size="small" startIcon={<KeyOutlined />} disabled={!instance?.vm_login} onClick={copyPassword}>
                             Password
                         </Button>
                     </span>

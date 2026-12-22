@@ -113,6 +113,10 @@ log "Backing up PostgreSQL to $BACKUP_FILE"
 	VIRTUAL_LAB_IMAGE_TAG="$IMAGE_TAG" "${COMPOSE[@]}" exec -T virtual-lab-postgres \
 		sh -c 'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB"' | gzip > "$BACKUP_FILE"
 )
+# The newest KEEP_DEPLOY_BACKUPS (20) dumps stay; the nightly backups
+# (scripts/backup.sh) are the long-term copies. Names carry no spaces.
+find "$BACKUP_DIR" -maxdepth 1 -name 'postgres-*.sql.gz' -printf '%T@ %p\n' | sort -rn |
+	tail -n +"$(( ${KEEP_DEPLOY_BACKUPS:-20} + 1 ))" | cut -d' ' -f2- | xargs -r rm -f --
 
 log "Building immutable application images with tag $IMAGE_TAG"
 VIRTUAL_LAB_IMAGE_TAG="$IMAGE_TAG" "${COMPOSE[@]}" build --pull virtual-lab-backend virtual-lab-endpoint virtual-lab-ssh-bridge

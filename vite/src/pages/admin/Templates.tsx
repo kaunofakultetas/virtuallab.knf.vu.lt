@@ -7,9 +7,9 @@
 //  be parsed. Create and edit share TemplateFormDialog;
 //  buildConnectionConfig / openEditDialog translate between
 //  the flat form values and the API's connection_config
-//  (same scheme as TemplateDetails — the "creatorId"/
-//  "userId" credential modes are resolved by the backend at
-//  session time). Validate calls the Incus-side probe.
+//  (same scheme as TemplateDetails — the "userId" login mode
+//  is resolved by the backend to the VM's own login).
+//  Validate calls the Incus-side probe.
 //
 //  Used by:
 //    - router.tsx — route /admin/templates (templatesLoader)
@@ -149,16 +149,17 @@ export default function Templates() {
 
 
     // Form values → the connection_config the API stores; only the active
-    // connection type's fields are emitted.
+    // connection type's fields are emitted. A console template keeps a login
+    // too: the Password buttons copy it (a Windows image's fixed knf/knf).
     const buildConnectionConfig = (values: TemplateFormValues) => {
         const cfg: Record<string, unknown> = {};
         const resolveCredential = (mode: string, custom: string) =>
             mode === "custom" ? custom : mode;
-        if (values.connection_type === "ssh") {
+        if (values.connection_type !== "web") {
             cfg.username = resolveCredential(values.ssh_username_mode, values.ssh_username_custom);
             cfg.password = resolveCredential(values.ssh_password_mode, values.ssh_password_custom);
-            if (values.ssh_port) cfg.port = parseInt(values.ssh_port);
         }
+        if (values.connection_type === "ssh" && values.ssh_port) cfg.port = parseInt(values.ssh_port);
         if (values.connection_type === "web") {
             cfg.port = values.web_port ? parseInt(values.web_port) : 443;
             cfg.protocol = values.web_protocol || "https";
@@ -302,8 +303,10 @@ export default function Templates() {
         setEditingTemplate(template);
         const cfg = template.connection_config ?? {};
         const connType = template.connection_type ?? "console";
-        const detectMode = (v?: string): "creatorId" | "userId" | "custom" =>
-            v === "creatorId" || v === "userId" ? v : "custom";
+        // No login, or V1's placeholders, all mean the VM's own login.
+        const detectMode = (v?: string): "userId" | "custom" =>
+            !v || v === "creatorId" || v === "userId" ? "userId" : "custom";
+        const login = connType !== "web";
         setEditValues({
             name: template.name ?? "",
             type: template.type ?? "",
@@ -314,10 +317,10 @@ export default function Templates() {
             visible_to_students: Boolean(template.visible_to_students),
             connection_type: connType,
             ssh_port: connType === "ssh" && cfg.port ? String(cfg.port) : "",
-            ssh_username_mode: connType === "ssh" ? detectMode(cfg.username) : "userId",
-            ssh_username_custom: connType === "ssh" && detectMode(cfg.username) === "custom" ? (cfg.username ?? "") : "",
-            ssh_password_mode: connType === "ssh" ? detectMode(cfg.password) : "userId",
-            ssh_password_custom: connType === "ssh" && detectMode(cfg.password) === "custom" ? (cfg.password ?? "") : "",
+            ssh_username_mode: login ? detectMode(cfg.username) : "userId",
+            ssh_username_custom: login && detectMode(cfg.username) === "custom" ? (cfg.username ?? "") : "",
+            ssh_password_mode: login ? detectMode(cfg.password) : "userId",
+            ssh_password_custom: login && detectMode(cfg.password) === "custom" ? (cfg.password ?? "") : "",
             web_port: connType === "web" && cfg.port ? String(cfg.port) : "",
             web_protocol: connType === "web" ? (cfg.protocol ?? "https") : "https",
         });

@@ -32,7 +32,7 @@ import { randomBytes } from "node:crypto";
 import { incus, vmConfig } from "@/incus";
 import { incusName, requestSync, syncLabnet, tapName, vmIPv4, vmMAC } from "@/labnet";
 import { Instance } from "@/types/instances";
-import { Template } from "@/types/templates";
+import { SshConnectionConfig, Template } from "@/types/templates";
 import { pool } from "@/utils/db";
 import { logger } from "@/utils/logger";
 import { metadata } from "@/utils/metadata";
@@ -88,7 +88,22 @@ const SELECT_INSTANCES = `
     JOIN lab_profiles profile ON profile.id = network_group.profile_id
     LEFT JOIN templates template ON template.id = instance.template_id`;
 
-type InstanceRow = Omit<Instance, "ipv4" | "vm_password">;
+type InstanceRow = Omit<Instance, "ipv4" | "vm_login">;
+
+export type VmLogin = { user: string; password: string };
+
+// A VM's login. A template may name a fixed one (the Windows templates'
+// knf/knf, a Kali image's own account); otherwise it is user "user" with the
+// VM's generated password, which cloud-init sets. The "creatorId"/"userId"
+// placeholders (from V1, where they meant the student's own ID) mean the
+// latter too.
+export function vmLogin(cfg: SshConnectionConfig, vmPassword: string): VmLogin {
+    const placeholder = (v: string | undefined) => v === "creatorId" || v === "userId";
+    return {
+        user: placeholder(cfg.username) || !cfg.username ? "user" : cfg.username,
+        password: placeholder(cfg.password) || cfg.password === undefined ? vmPassword : cfg.password,
+    };
+}
 
 const withAddress = (row: InstanceRow): Instance => ({
     ...row,
@@ -222,13 +237,18 @@ export const Instances = {
         return res.rows[0] ? withAddress(res.rows[0]) : null;
     },
 
-    // The VM's own password (cloud-init sets it). Callers check access first.
-    getPassword: async (instanceId: number): Promise<string | null> => {
-        const res = await pool.query<{ vm_password: string }>(
-            `SELECT vm_password FROM instances WHERE id = $1`,
+    // How to log in to the VM (vmLogin): the SSH terminal's login, and what
+    // the Password buttons copy. Callers check access first.
+    getLogin: async (instanceId: number): Promise<VmLogin | null> => {
+        const res = await pool.query<{ vm_password: string; connection_config: SshConnectionConfig | null }>(
+            `SELECT instance.vm_password, template.connection_config
+               FROM instances instance
+               LEFT JOIN templates template ON template.id = instance.template_id
+              WHERE instance.id = $1`,
             [instanceId],
         );
-        return res.rows[0]?.vm_password ?? null;
+        const row = res.rows[0];
+        return row ? vmLogin(row.connection_config ?? {}, row.vm_password) : null;
     },
 
     hasAccessTo: async (
