@@ -25,6 +25,7 @@
 // -----------------------------------------------------------
 
 import { Request, Response, Router } from "express";
+import jwt, { JwtPayload } from "jsonwebtoken";
 import z from "zod";
 
 import { Instances } from "@/controllers/instances.controller";
@@ -53,6 +54,33 @@ export function sshCredentials(cfg: SshConnectionConfig, vmPassword: string): { 
     };
 }
 
+// The web UI's target VM, in the webTargetMachine cookie. Every web VM shares
+// the one :8888 origin (there is no wildcard DNS for an origin per VM), so a
+// VM's page scripts can set cookies there. The backend signs the target for
+// the user who opened it and sends it HttpOnly: a page cannot forge one for
+// another VM, read the admin's, or plant its owner's in an admin's browser.
+// The audience keeps it from passing as a login token, and the login token
+// from passing as this.
+const WEB_TARGET = "web-target";
+
+function webTargetCookie(vu_id: string, instanceId: number): string {
+    return jwt.sign({ instance: instanceId }, process.env.BACKEND_JWT_SECRET as string, {
+        subject: vu_id, audience: WEB_TARGET, expiresIn: "12h",
+    });
+}
+
+function webTargetId(req: Request): number {
+    try {
+        const p = jwt.verify(String(req.cookies?.webTargetMachine ?? ""), process.env.BACKEND_JWT_SECRET as string, {
+            audience: WEB_TARGET, subject: req.user!.vu_id,
+        }) as JwtPayload;
+        return Number(p.instance);
+    } catch {
+        return NaN;
+    }
+}
+
+
 // The instance a forward-auth request is about, if the caller may use it and
 // it is running: shared by proxy-auth and ssh-auth.
 async function proxiedInstance(req: Request, res: Response, id: number) {
@@ -68,7 +96,8 @@ async function proxiedInstance(req: Request, res: Response, id: number) {
 
 // The connect button: starts the VM (idempotent) and says which kind of
 // session its template calls for. The frontend opens it: the console page for
-// "console" and "ssh", the :8888 proxy for "web".
+// "console" and "ssh", the :8888 proxy for "web", which also gets the signed
+// webTargetMachine cookie (cookies ignore ports, so :8888 receives it).
 router.post(
     "/:instanceId/session",
     isAuthenticated,
@@ -87,6 +116,14 @@ router.post(
         } catch (err) {
             logger.error({ err, instanceId: id }, "Could not start the VM for a session");
             return res.status(errorStatus(err)).json({ message: "Could not start the VM" });
+        }
+        if (template?.connection_type === "web") {
+            res.cookie("webTargetMachine", webTargetCookie(req.user!.vu_id, id), {
+                httpOnly: true,
+                secure: process.env.NODE_ENV === "production",
+                sameSite: "lax",
+                path: "/",
+            });
         }
         return res.json({ type: template?.connection_type ?? "console" });
     },
@@ -130,12 +167,12 @@ router.post(
 
 
 // Forward-auth for the web-UI proxy (virtuallab.knf.vu.lt:8888), called by
-// Caddy on every proxied request. The target VM is the webTargetMachine
-// cookie the frontend set; the answer is its address in X-Target-* headers.
+// Caddy on every proxied request. The target VM is the signed webTargetMachine
+// cookie POST /session set; the answer is its address in X-Target-* headers.
 // Any non-2xx makes Caddy deny the request. Exempt from the same-origin rule
 // (Caddy itself calls it).
 router.all("/proxy-auth", isAuthenticated, async (req, res) => {
-    const found = await proxiedInstance(req, res, parseInt(req.cookies?.webTargetMachine, 10));
+    const found = await proxiedInstance(req, res, webTargetId(req));
     if (!found) return;
     if (found.template?.connection_type !== "web") return res.status(403).end();
 

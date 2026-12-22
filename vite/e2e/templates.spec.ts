@@ -74,10 +74,11 @@ for (const t of templates) {
             }
             if (t.kind === "web") {
                 const host = new URL(page.url()).hostname;
-                await context.addCookies([{ name: "webTargetMachine", value: String(id), domain: host, path: "/", secure: true, sameSite: "Lax" }]);
+                // The session POST sets the signed target cookie; page.request shares the context's jar.
+                expect((await page.request.post(`/api/instances/${id}/session`)).ok()).toBeTruthy();
                 const web = await context.newPage();
                 await expect(async () => {
-                    const res = await web.goto(`https://${host}:8888/`);
+                    const res = await web.goto(`https://${host}:8888/.virtual-lab/enter`);
                     expect(res?.status() ?? 0).toBeLessThan(500);
                 }).toPass({ timeout: 300_000 });
                 await info.attach(`${t.name}-web`, { body: await web.screenshot(), contentType: "image/png" });

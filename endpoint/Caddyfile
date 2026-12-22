@@ -111,11 +111,26 @@ http://{$CADDY_IP_HTTP_HOST:disabled.invalid} {
     }
 }
 
+# Every web VM shares this one origin (no wildcard DNS for one per VM), so a
+# VM's page must not leave anything behind for the next VM opened here:
+# service workers are refused outright (one could answer every later request),
+# and the frontend comes in through /.virtual-lab/enter, which clears this
+# origin's cache and storage first. Cookies stay: clearing them would log the
+# user out, as the session cookie ignores ports. The target is a signed cookie
+# (backend sessions.route.ts), so a page cannot change it.
 {$DOMAIN}:8888 {
     tls {$CADDY_TLS}
 
     route {
         import geo_block_non_vu
+
+        @service_worker header Service-Worker *
+        respond @service_worker 403
+
+        @enter path /.virtual-lab/enter
+        header @enter Clear-Site-Data `"cache", "storage"`
+        header @enter Content-Type "text/html; charset=utf-8"
+        respond @enter `<!DOCTYPE html><meta http-equiv="refresh" content="0;url=/">` 200
 
         forward_auth virtual-lab-backend:3000 {
             uri /instances/proxy-auth

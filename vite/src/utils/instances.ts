@@ -104,11 +104,11 @@ export function isActionable(instance: Instance): boolean {
 // POST /session starts the VM if needed and answers with the
 // template's connection type, which picks where the tab goes:
 //
-//   web     — the webTargetMachine cookie, then the :8888
-//             proxy. Cookies ignore ports, so it rides along
-//             to the proxy where the backend forward-auth
-//             reads it; SameSite=Lax lets it accompany the
-//             top-level navigation that follows.
+//   web     — the :8888 proxy, through its enter page, which
+//             clears what a previous VM's page left on that
+//             origin. The target is the signed, HttpOnly
+//             webTargetMachine cookie the POST just set;
+//             cookies ignore ports, so it rides along.
 //   console — /console/:id?kind=screen (SPICE)
 //   ssh     — /console/:id?kind=ssh (browser terminal)
 //
@@ -133,8 +133,7 @@ export async function openSession(instance: Instance): Promise<void> {
         );
         let url = `/console/${instance.id}?kind=${data.type === "ssh" ? "ssh" : "screen"}`;
         if (data.type === "web") {
-            document.cookie = `webTargetMachine=${instance.id}; path=/; SameSite=Lax; Secure`;
-            url = `https://${window.location.hostname}:8888/`;
+            url = `https://${window.location.hostname}:8888/.virtual-lab/enter`;
         }
         if (tab) tab.location.href = url;
         else window.open(url, "_blank");

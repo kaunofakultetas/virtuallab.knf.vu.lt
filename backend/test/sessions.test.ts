@@ -291,12 +291,31 @@ test("an SSH template's own login is kept", { skip: noDatabase }, async () => {
 });
 
 test("proxy-auth sends the :8888 proxy to the web template's port", { skip: noDatabase }, async () => {
-    const auth = (id: number) => fetch(`http://${base}/instances/proxy-auth`, {
-        headers: { Cookie: `token=${token("s1")}; webTargetMachine=${id}` },
+    // The connect button is what issues the signed, HttpOnly target cookie.
+    const session = await fetch(`http://${base}/instances/${webVm}/session`, {
+        method: "POST", headers: { Cookie: `token=${token("s1")}`, Origin: ORIGIN },
     });
-    const res = await auth(webVm);
+    assert.equal(session.status, 200);
+    const setCookie = session.headers.get("set-cookie") ?? "";
+    assert.match(setCookie, /HttpOnly/i);
+    const target = /webTargetMachine=([^;]+)/.exec(setCookie)![1];
+
+    const auth = (vu_id: string, cookie: string) => fetch(`http://${base}/instances/proxy-auth`, {
+        headers: { Cookie: `token=${token(vu_id)}; webTargetMachine=${cookie}` },
+    });
+    const res = await auth("s1", target);
     assert.equal(res.status, 200);
     assert.equal(res.headers.get("x-target-host"), "10.200.0.6:443");
     assert.equal(res.headers.get("x-target-proto"), "https");
-    assert.equal((await auth(sshVm)).status, 403);
+
+    const sign = (instance: number, sub: string, aud = "web-target") =>
+        jwt.sign({ instance }, SECRET, { subject: sub, audience: aud });
+    // What a page script on :8888 could set: a bare id is refused, not followed.
+    assert.equal((await auth("s1", String(webVm))).status, 400);
+    // A student's cookie planted in an admin's browser is not the admin's.
+    assert.equal((await auth("admin", target)).status, 400);
+    // A login token is not a target, and a target signed for another use is not either.
+    assert.equal((await auth("s1", token("s1"))).status, 400);
+    assert.equal((await auth("s1", sign(webVm, "s1", "other"))).status, 400);
+    assert.equal((await auth("s1", sign(sshVm, "s1"))).status, 403);
 });
