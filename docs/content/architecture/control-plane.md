@@ -1,272 +1,235 @@
 ---
 slug: /architecture/control-plane
-title: How policy is applied
+title: Control plane
 sidebar_position: 4
-description: Desired state, revisions, the two-phase apply with its rollback timer, the restricted SSH principals, and the drift reconciler.
+description: How the backend turns database rows into labnet's policy and pushes it, how it runs a VM's life on Incus, its background jobs, and what operators look at.
 ---
 
-# How policy is applied
+# Control plane
 
-:::note This page describes V1
-It documents the production system that still runs on Proxmox. The V2 branch
-replaces it (see [the labnet proposal](/architecture/labnet-proposal)) and has
-already removed the code it describes: `infra/access`, `infra/gateway`,
-`infra/opentofu`, the network reconciliation in `backend/src/network`, and
-the V1 host scripts. The page is rewritten in stage 7.
-:::
-
-No network configuration on this stack is written by hand. The database is the
-desired state; the backend renders configuration from it, installs that
-configuration over a channel that can do nothing else, and re-checks the result
-on a timer.
+The backend is the only thing that changes the lab. PostgreSQL holds what
+should exist. The backend builds VMs through the Incus API and pushes the
+lab's network policy to `labnet` as one snapshot. Nothing else writes either,
+so there is no drift to repair.
 
 ```mermaid
 flowchart LR
-    db[("PostgreSQL<br/>groups, profiles, domains, peerings")]
-    plan["Desired state document<br/>hashed to a revision"]
-    render["Renderers<br/>networkd, nftables, dnsmasq, squid, .fw"]
-    apply["Appliers<br/>restricted SSH, Proxmox API"]
-    obs["Observers<br/>read-only, separate channel"]
+    db[("PostgreSQL<br/>groups, profiles, domains,<br/>peerings, instances")]
+    be["Backend"]
+    ln["labnet<br/>policy in memory,<br/>saved to disk"]
+    inc["Incus<br/>project lab"]
 
-    db --> plan --> render --> apply
-    apply -.->|"prove convergence<br/>before committing"| obs
-    obs -.->|"drift found"| render
+    be -->|"reads, commits"| db
+    be -->|"PUT /policy<br/>full snapshot"| ln
+    be -->|"GET /policy<br/>compare"| ln
+    be -->|"REST API,<br/>restricted certificate"| inc
 ```
 
-## Desired state and revisions
+## The policy snapshot
 
-The desired state is a JSON document projected from the database — every
-operational group, its VLAN, its subnet, its allowed domains, its peerings. That
-document is hashed with SHA-256, and the hash is the **revision**.
+`backend/src/labnet.ts` reads everything `labnet` needs in one
+`REPEATABLE READ` transaction and turns it into one JSON document. The
+contract is `labnet/testdata/snapshot.json`.
 
-Revisions do three jobs:
-
-- **An operator can never apply a plan they did not see.** Every apply command
-  takes an `--expected-revision`, and the runner refuses if the plan has moved.
-  A routine race — two students provisioning at once — is retried a bounded
-  number of times rather than failed.
-- **Convergence is provable.** The revision is written into the rendered files as
-  a comment and into the live nftables table's comment, so an observer can read
-  back what is actually running and compare.
-- **Renderer changes are not invisible.** The revision hashes the desired-state
-  document, not the rendered text — so changing a renderer alone would produce an
-  identical revision and a host still running old output would look converged.
-  Each renderer therefore carries its own version number, included in the
-  document and bumped whenever rendered policy changes meaning.
-
-There are three separate documents, each with its own revision: the
-**infrastructure** plan (VNets and trunk membership), the **Gateway** plan, and
-the per-VM firewall policy.
-
-## Network modes
-
-A single setting, `settings.network.mode`, decides how much of this is live.
-
-| Mode | Behaviour |
+| In the snapshot | From |
 | --- | --- |
-| `legacy` | VMs are provisioned on the shared bridge. No VLAN or subnet is allocated, no group is promoted. |
-| `dry-run` | Same as legacy for provisioning, but reconciliation can be planned and observed without mutating anything. |
-| `active` | Full isolation. Groups are allocated, VNets created, and all four appliers run. |
+| `generation` | `nextval('labnet_generation')`, read in the same transaction |
+| Each group: `id`, `slot`, `allow_same_group`, `allow_spoofing`, `allowed_domains` | `network_groups`, its profile in `lab_profiles`, and `allowed_web_domains` |
+| Each VM: `tap`, `mac`, `ipv4`, `session_ports` | `instances` (id, group, `ip_host`) and its template's connection type and config |
+| `peerings` | `group_peerings` |
 
-The shipped default is `legacy`. Flipping to `active` through the API is gated on
-the readiness report passing every required check.
+A VM's address, MAC, tap and Incus name are derived, never stored, so they can
+never disagree with its group:
 
-## Provisioning a group
+| Value | Derived as |
+| --- | --- |
+| Address | `10.200.<slot>.<ip_host>` |
+| MAC | `02:00:0a:c8:<slot>:<ip_host>`, in hex |
+| Tap | `lnt-<id in base 36>` |
+| Incus name | `lab-<id in base 36>` |
 
-When a student launches their first VM on a profile in `active` mode:
+Session ports come from the template: the SSH port (22 by default) for `ssh`,
+the web port for `web` (443, or 80 for `http`, unless configured), and none
+for `console`. A template whose ports cannot be read costs its own VMs their
+sessions, not the whole lab its policy.
+
+The snapshot includes VMs still being built: `labnet` must know a tap before
+the VM boots and asks for DHCP.
+
+## Pushing it
+
+`labnet` listens on a Unix socket, `/run/labnet/api.sock`, mode 0660, group
+`labnet`. The backend container bind-mounts `/run/labnet` and joins that group
+(`LABNET_GID`). `labnet` never fetches anything; the backend pushes.
 
 ```mermaid
 sequenceDiagram
-    autonumber
     participant API as Backend
     participant DB as PostgreSQL
-    participant PVE as Proxmox API
-    participant AC as Access LXC 200
-    participant GW as Gateway VM 202
+    participant LN as labnet
 
-    API->>DB: Allocate the lowest free VLAN, under an advisory lock
-    API->>PVE: Create the group's VNet in the labzone SDN zone
-    API->>AC: Add the VLAN to the container's trunk allowlist
-    API->>AC: Apply Access policy — VLAN interface, address, nftables
-    API->>GW: Apply Gateway policy — VLAN interface, DHCP scope, DNS, egress rules
-    API->>PVE: Write the VM's firewall policy
-    API->>DB: Mark the group active
-```
-
-The order is the only one that leaves no intermediate state broken:
-
-- The **VNet** must exist before anything can attach to it.
-- The **trunk** must carry the VLAN before Access policy creates a subinterface on
-  it — otherwise that interface exists while passing no frames, which the Access
-  runner refuses outright.
-- The **Gateway** goes last on purpose. A VM that boots before its DHCP scope
-  exists simply retries and gets an address a moment later; an Access appliance
-  without trunk membership is silently broken with nothing to retry.
-
-Each step reconciles the *whole* desired state rather than this one group, so a
-run also converges drift left behind by an earlier failure and is a no-op once
-everything already matches.
-
-Steps 2–5 run **while the VM is cloned**, which needs none of them. The new VM's
-network card is pointed at the VNet only once they have all succeeded, so it is
-never attached to, or started on, a network that is not ready. If they fail, the
-clone is destroyed the same way as a VM that fails to start.
-
-Each step takes the reconciliation lock on its own. If a drift repair or another
-student's step holds it, provisioning waits for it (up to 90 seconds) rather than
-failing the create.
-
-A failure part-way through is deliberately **not** unwound. Every step is
-idempotent, the group is marked `error` with its allocation intact, and the next
-apply finishes the job. Tearing a VNet or a trunk entry down here could strip
-infrastructure a concurrent group depends on.
-
-Teardown runs the same steps in reverse — VNet, Gateway, Access policy, Access
-trunk, then release the row — and refuses to delete a VNet that any guest NIC
-still references.
-
-## The two-phase apply
-
-Writing a firewall to a machine you reach *through* that firewall is how people
-lock themselves out. Every guest apply is therefore staged, verified, and only
-then committed.
-
-```mermaid
-sequenceDiagram
-    participant B as Backend
-    participant G as Guest (Gateway or Access)
-    participant O as Observer channel
-
-    B->>G: Stage — validate, install, reload, arm a rollback timer
-    G-->>B: transaction id, revision, what was pruned and reloaded
-    B->>O: Observe over a separate, read-only connection
-    O-->>B: Live revision and service state
-    alt Converged
-        B->>G: Commit — disarm the timer
-    else Not converged, or the backend never gets there
-        G->>G: Timer fires, previous state restored
+    API->>LN: GET /policy
+    API->>DB: Read the snapshot, with a new generation
+    alt groups and peerings are the same
+        API->>API: Nothing to do
+    else they differ
+        API->>LN: PUT /policy
+        LN->>LN: Validate, save to disk, swap atomically
+        LN-->>API: 200, with revision and generation
     end
 ```
 
-Staging validates the candidate configuration before installing it — `nft -c`,
-`dnsmasq --test`, and so on — then arms a rollback timer on the guest itself.
-The default window is five minutes: long enough for an independent observation
-over a fresh connection, short enough that a lockout is measured in minutes.
+- **Compare, then push.** Each sync reads `labnet`'s live policy and pushes
+  only when its groups and peerings differ from the database. The backend
+  keeps no state of its own about what is live.
+- **When.** At boot and every 10 seconds, and right after each change:
+  instance create (before the VM starts) and delete, an allowlist edit, a
+  peering edit, a profile's flags, a template's connection settings. A push
+  after a change is fire-and-forget; if it fails, the next tick retries.
+- **One at a time.** Syncs are chained, so an older snapshot is never pushed
+  after a newer one.
+- **Generation.** `labnet` refuses a different snapshot whose generation is
+  not newer than the live one (409). After a database restore the sequence is behind
+  `labnet`'s saved generation, so the backend moves the sequence past it and
+  pushes.
+- **Revision.** `labnet` names each policy by the SHA-256 of the document.
+  The push is logged with both.
+- **Fail closed.** `labnet` validates every snapshot (unique ids, slots,
+  taps, MACs and addresses; valid domain names; known groups in peerings). A
+  rejected one leaves the previous policy live and the push fails.
+- **Saved before it goes live.** `labnet` writes each accepted snapshot to
+  `/var/lib/labnet/policy.json` (temp file, fsync, rename) and loads it on
+  start. A `labnet` restart while the backend is down keeps the lab's policy.
+  With no saved policy, or an invalid one, it forwards nothing until the
+  backend pushes.
+- **Live effects.** A new policy re-attaches taps and re-checks every open
+  egress-proxy connection, closing those whose name left the allowlist.
 
-Verification runs over a **different** channel than the change. That is the point
-of the design: a broken apply cannot report itself healthy through the connection
-it just broke, and committing without independent proof is the one thing this
-shape exists to prevent. If the backend crashes between stage and commit, the
-guest restores itself.
+What `labnet` does with the snapshot is in
+[Where policy is enforced](/architecture/network-policy).
 
-Staging also **prunes**. A released group's VLAN files are invisible to the
-renderer, so removing paths that desired state no longer wants is the only way an
-apply converges rather than accumulating.
+## The instance lifecycle
 
-## The restricted SSH principals
+`backend/src/controllers/instances.controller.ts` owns it. The backend talks
+to Incus over HTTPS with a client certificate restricted to the project `lab`
+and a pinned server certificate, through the exit container
+(`INCUS_URL=https://exit:8443`). It never uses the Incus socket.
 
-The backend never gets a shell on the Proxmox host. It holds five separate SSH
-keys, each pinned to a forced command that accepts one bounded, versioned request
-and nothing else.
+### Create
 
-| Principal | Can |
+```mermaid
+flowchart TB
+    img["Find the template's image<br/>alias in Incus"]
+    res["Reserve, in one transaction:<br/>quota, group and slot,<br/>host number, password"]
+    vm["Create the VM, stopped"]
+    sync["Push labnet's policy"]
+    start["Start the VM"]
+    done["Mark the row running"]
+    undo["Delete the VM, then the row<br/>(and the group if it was the last)"]
+
+    img --> res --> vm --> sync --> start --> done
+    vm -.->|"any failure"| undo
+    sync -.->|"labnet unavailable: 503"| undo
+    start -.-> undo
+```
+
+- **Reserve.** Under a per-owner advisory lock: the VM limit
+  (`settings.limits.vmPerStudent`, not applied to admins), then the owner's
+  group for that profile, or a new group with the lowest free slot from 0 to
+  254 (under a second, global lock). Then the lowest free host number from 2
+  to 254 in that group, a random password, and `run_until` from
+  `settings.instances.defaultRuntimeHours`. The row is committed before the VM
+  exists, with `provisioning_started_at` set. No free slot answers 503; no free
+  address in the group answers 409.
+- **Build.** `createVm` builds every device itself: the root disk on the pool
+  `default`, the `cloud-init:config` seed disk, and one NIC, a p2p tap with the
+  derived name and MAC and `mtu=1500`. Callers cannot pass devices. The config
+  sets `limits.cpu` and `limits.memory` from the template, cloud-init's user
+  `user` with the VM's password, a serial login, and DHCP on that MAC. An image
+  with `firmware: legacy-bios` gets `security.csm=true` and
+  `security.secureboot=false`.
+- **Push, then start.** The policy goes to `labnet` before the VM starts.
+- **Undo.** Any failure deletes the VM first, then the row. A VM that cannot
+  be deleted keeps its row, and with it the quota and the address, for the
+  expiry sweep.
+
+### Power, renewal and delete
+
+- **Start and stop** are idempotent; stop is forced. **Reboot** is graceful,
+  then forced if the guest does not react. The row's status is updated at
+  once, and any idle-stop reason is cleared.
+- **Connect** (`POST /instances/:id/session`) starts the VM before opening a
+  session.
+- **Renew** sets `run_until` to now plus the default runtime, capped for
+  students at `settings.limits.maxRuntimeHours` (24 by default) from the VM's
+  creation. Admins renew without a cap and can make a VM non-expiring.
+- **Delete** removes the VM first, then the row and, if it was the group's
+  last VM, the group. Then the policy is pushed.
+
+### Background jobs
+
+Started in `backend/src/index.ts` with toad-scheduler. Each job skips a run
+while the previous one is still going.
+
+| Every | Job | Does |
+| --- | --- | --- |
+| 10 s | labnet policy sync | The compare-and-push above. Failures count in `vlab_labnet_sync_errors_total` |
+| 15 s | Status sync | Lists the lab's Incus VMs and copies their status to the rows (`Running`, `Stopped`, `Frozen` to `running`, `stopped`, `suspended`). Deletes any `lab-*` VM that has no row |
+| 15 s | Metrics poll | Refreshes the `vlab_*` and `incus_*` gauges |
+| 1 min | Expiry sweep | Deletes instances past `run_until`, and reservations stuck in provisioning for over 15 minutes |
+| 1 min | Idle stop | Stops running VMs nobody has used for `settings.instances.idleStopMinutes` |
+
+**Orphans.** The status sync lists Incus first and the rows second. Since a
+row is always committed before its VM exists, a VM without a row really is a
+leftover (a failed create, or one deleted mid-create) and is removed. A row
+without a VM is left alone, so an Incus hiccup cannot wipe the lab.
+
+**Idle stop** (`backend/src/idle.ts`). A VM counts as used while a screen or
+serial console is open, or while `labnet_access_frames_total` for its tap
+keeps moving: the frames Access sent it, which an SSH terminal (the bridge
+sends a keepalive every 15 seconds) or a web page in use keeps raising. After
+`idleStopMinutes` (60 by default, 0 turns it off) without either, the VM is
+stopped, not deleted, and `stopped_reason` tells its owner why. Connect starts
+it again. Last activity is kept in memory, so a backend restart gives every
+VM a fresh window. When `labnet`'s counters cannot be read, nothing is
+stopped.
+
+## Startup and migrations
+
+At boot the backend refuses to start without a strong `BACKEND_JWT_SECRET`,
+then applies the numbered SQL files in `backend/migrations/` in order. Each
+runs once in its own transaction and is recorded in `schema_migrations`. A
+merged migration never changes; a change is a new file. Then it starts the
+jobs above and listens on port 3000.
+
+## What operators look at
+
+**Readiness.** `sudo ./install.sh --check` (or `scripts/lab-remote.sh check`
+from the workstation) runs four checks:
+
+| Check | Passes when |
 | --- | --- |
-| `access-observer` | Read Access state — read-only |
-| `access-applier` | Write Access guest policy |
-| `access-trunk-applier` | Change the container's VLAN trunk |
-| `gateway-observer` | Read Gateway state — read-only |
-| `gateway-applier` | Write Gateway guest policy |
+| Incus | The backend's certificate is trusted for project `lab`, and the pool `default` is ZFS |
+| `labnet` | `GET /status` answers, and `GET /policy` returns a policy within 20 seconds |
+| Host guard | The tables `inet labnet_guard`, `arp labnet_guard` and `inet virtuallab_host` are loaded |
+| Site | `https://<domain>/api/health` answers `ok` |
 
-Separate keys mean a capability can be revoked on its own, and an apply can prove
-convergence over a different connection than the one that made the change. Each
-key must refuse the others' work; that separation is verified rather than assumed
-during a rebuild.
+**Day to day:**
 
-The client side is locked down to match: batch mode, strict pinned host-key
-checking, one identity, no agent or port forwarding, no local command, no TTY,
-bounded output, and connection and execution timeouts.
-
-:::warning The host holds a copy, not a checkout
-The forced commands live on the Proxmox host at a fixed path. A change committed
-to `infra/access/` or `infra/gateway/` in this repository is **inert** until
-`scripts/install-forced-commands.sh` pushes it — and because the renderer in the
-application container and the applier on the host are two halves of one contract,
-they must be updated together. Redeploy `201` first, then install, then force one
-apply.
-:::
-
-## The drift reconciler
-
-Every ten minutes the backend re-checks live state against desired state. It runs
-only in `active` mode.
-
-It **observes first and repairs only what actually drifted**. An unconditional
-apply would be the wrong shape here: a Gateway apply reloads Squid, briefly
-closing its listeners, so applying on a schedule would disturb every student's
-traffic in order to write files that were already correct. Observation is cheap and read-only; repair
-is not.
-
-Only *fixable* drift triggers a repair. Checks whose subject is guest
-configuration the applier rewrites — the nftables revision, the managed files,
-services, sysctl, DNS binding, VLAN interfaces — are repaired. Checks describing
-hypervisor state that no amount of file writing corrects — the VM's power state,
-trunk topology, whether the uplink is connected, the default route — block
-instead, because re-applying against them would fail on a loop and bury the real
-problem in noise.
-
-Per-VM firewalls are included for a specific reason: they are rendered from the
-group's peering list and its profile's `allow_same_group` flag, both of which an
-admin can change long after the VM was provisioned. Nothing else re-applies them,
-so without this a new peering would open the Gateway's forward path while every
-target VM went on dropping the traffic — an approved pair that half works, which
-is the worst of the three states.
-
-Repairs run through the normal runner, take the shared advisory lock, and record
-an attempt. A pass that finds the lock held simply skips: whatever holds it is
-converging the same desired state anyway.
-
-## Readiness
-
-`GET /network/readiness` grades the whole system and answers one question —
-`ready_for_active`. It covers, among others:
-
-| Category | Examples |
+| Look at | For |
 | --- | --- |
-| Control plane | Exactly one default profile, every template assigned, no planned group holding an allocation, all six executor channels configured |
-| Proxmox | The transport bridge exists, the SDN zone exists, VNets match the plan |
-| Access | Management address, transport NIC on the trunk bridge, **no** untagged address on the transport NIC, trunk allowlist |
-| Gateway | VM status, trunk topology, uplink connected, default route, management address, VLAN interfaces, nftables revision, managed files, services, sysctl, DNS binding |
-| Enforcement | The datacenter firewall is on, and node rules admit the orchestrator |
-| Runtime facts | The Gateway's interface names and upstream resolvers have been recorded |
+| `scripts/lab-remote.sh status` | Stack images and health, `labnet` and Incus at a glance |
+| `scripts/lab-remote.sh logs <service>` | A Compose service's last lines, or `labnet`'s |
+| The admin UI's traffic view, or `scripts/lab-remote.sh labnet-log <id>` | `labnet`'s recent decisions and flows for one VM's port (`GET /ports/{tap}/log`) |
+| The backend's `/metrics` (bearer `METRICS_TOKEN`) | The backend's metrics followed by `labnet`'s: `labnet_drops_total{port,reason}`, frame counters, `labnet_access_frames_total`, `labnet_proxy_connections` |
+| Backend logs | `labnet policy pushed` with generation and revision; sync and Incus errors. They go to Loki when `.env` names one |
 
-That last row cannot be derived from the database — interface names are a
-property of the guest — so an unrecorded Gateway is a required failure rather
-than a guess. They are set with `npm run set-gateway-settings`.
-
-## Operator commands
-
-Rendering is always safe; it only prints what *would* be installed.
-
-| Command | Does |
-| --- | --- |
-| `npm run render-gateway` | Print the rendered Gateway configuration and its revision |
-| `npm run render-access` | Print the rendered Access configuration and its revision |
-| `npm run apply-gateway-policy` | Stage, verify, commit Gateway policy |
-| `npm run apply-access-trunk` | Reconcile the Access container's trunk membership |
-| `npm run apply-access-policy` | Stage, verify, commit Access policy |
-| `npm run apply-network-vnets` | Reconcile Proxmox SDN VNets |
-| `npm run release-network-group` | Tear a group down and return its VLAN to the pool |
-| `npm run set-gateway-settings` | Record the Gateway's interface names and resolvers |
-| `npm run preflight-network-tokens` | Check the Proxmox API tokens have the privileges they need |
-
-Every applier requires `--requested-by`, `--expected-revision`, and an explicit
-confirmation phrase. Attempts are recorded in the database with their checks,
-actions, and outcome, so there is an audit trail for every mutation.
+`labnet`'s socket also answers `GET /status`: the live revision and
+generation, and per port its ifindex, frame counts and drops by reason.
 
 ## Next
 
-- [Production rebuild](/operations/production-rebuild) — the full procedure,
-  including the order these pieces must be brought up in and the isolation matrix
-  that verifies the result.
-- [Where policy is enforced](/architecture/network-policy) — what the applied
-  configuration actually does.
+- [Infrastructure overview](/architecture/infrastructure): what runs where.
+- [Where policy is enforced](/architecture/network-policy): what `labnet`
+  does with each part of the snapshot.
+- [Install](/setup/install): installing, updating, backups and restore.

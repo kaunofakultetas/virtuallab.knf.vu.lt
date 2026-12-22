@@ -1,7 +1,7 @@
 package nstest
 
-// One test per row of the isolation matrix (docs/content/operations/
-// production-rebuild.md and the "What a VM can reach" table), plus the
+// One test per row of the isolation matrix (the "What a VM can reach" table
+// in docs/content/architecture/lab-network.md), plus the
 // lifecycle rows labnet adds. The tests run one at a time, each with a fresh
 // labnet and topology.
 

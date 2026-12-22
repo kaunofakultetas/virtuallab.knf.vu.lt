@@ -1,11 +1,14 @@
-# virtual-proxmox-lab
+# virtuallab.knf.vu.lt
 
-A Proxmox-based virtual lab for practicing offensive security, red teaming, and penetration testing.
+A virtual lab for practicing offensive security, red teaming, and penetration
+testing. One Debian host runs the students' VMs on Incus, their network on
+`labnet`, and the web application in one Compose stack.
 
 ## Layout
 
-One Compose stack. Exactly two containers touch the outside world: the endpoint
-is the only door in, the exit is the only door out.
+One Compose stack. Exactly two of its containers touch the outside world: the
+endpoint is the only door in, the exit is the only door out. The VMs reach the
+internet only through `labnet`'s egress proxy.
 
 ```
 virtuallab.knf.vu.lt/
@@ -14,12 +17,17 @@ virtuallab.knf.vu.lt/
 ├── runUpdateThisStack.sh       the production deploy
 ├── endpoint/                   INGRESS — Caddyfile + the image that bakes in vite/ and docs/
 ├── exit/                       EGRESS  — caddy-l4 SNI and port allowlist
-├── backend/                    Node API and orchestrator
+├── backend/                    Node API: Incus, labnet policy, browser sessions
+├── labnet/                     the lab network: a userspace switch on the VMs' taps (Go)
+├── ssh-bridge/                 browser SSH terminals: websocket to SSH
+├── vm-web-proxy/               web-template UIs on :8888
 ├── vite/                       React SPA, served from the endpoint image
 ├── docs/                       Docusaurus site, served from the endpoint image
 ├── fluentbit/                  optional log shipping to Loki
-├── infra/                      host-side scripts the backend drives over SSH
-├── scripts/                    operator scripts
+├── deploy/                     host files install.sh puts in place: units, nftables
+├── install.sh                  a fresh Debian 13 host to a running lab
+├── infra/                      template cleanup scripts; V1 migration helpers
+├── scripts/                    operator scripts (lab-remote.sh, backup, templates)
 ├── virtual-lab-api-docs/       API collection
 ├── _DATA/                      runtime: PostgreSQL and deployment backups
 └── _LOGS/                      runtime: endpoint access logs
@@ -30,11 +38,11 @@ the short alias `exit`, which is the name the deployed `.env` uses.
 
 ## Setup
 
-Refer to the [setup guide](./docs/content/setup/setup.md) for the setup instructions.
+See the [install guide](./docs/content/setup/install.md).
 
 ## Development
 
-The development stack reuses credentials and Proxmox settings from `.env`.
+The development stack reuses credentials and settings from `.env`.
 Create an optional local override file only when your development endpoints
 differ from the defaults:
 

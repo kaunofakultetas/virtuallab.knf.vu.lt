@@ -1,16 +1,16 @@
 ---
 slug: /setup/install
-title: Install (V2)
+title: Install
 sidebar_position: 1
 description: One command turns a fresh Debian 13 VM into a running virtual lab. Templates, updates, backups and restore.
 ---
 
-# Install (V2)
+# Install
 
 The V2 lab runs on one Debian 13 host: Incus for the student VMs, `labnet`
 for their network, and one Docker Compose stack for the application. The
 [proposal](/architecture/labnet-proposal) describes the design. This page is
-how to run it. Production still runs V1 ([Setup](/setup)) until the cutover.
+how to run it. Production still runs V1 until the cutover; its runbooks are on the `main` branch.
 
 ## What the host needs
 

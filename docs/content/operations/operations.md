@@ -1,25 +1,33 @@
 ---
 slug: /operations
 title: Operations
-description: Running, rebuilding and recovering the lab infrastructure.
+description: Installing, updating, backing up and checking the lab host.
 ---
 
 # Operations
 
-Procedures for the people who run the lab rather than use it.
+Procedures for the people who run the lab rather than use it. The V2 lab is
+one Debian 13 host: Incus for the student VMs, `labnet` for their network,
+and one Docker Compose stack for the application.
 
-- [Production rebuild](/operations/production-rebuild) — rebuilding a Proxmox
-  host from bare metal through to verified network isolation. Doubles as the
-  disaster-recovery procedure.
-- [Architecture](/architecture) — what the stack is made of and how the network
-  policy works, for when a runbook step needs context.
-- [Operator scripts](/operations/scripts) — what each script does, where it has
-  to run from, and which ones are safe to repeat.
+- [Install](/setup/install) — preparing the host, installing it with
+  `install.sh`, templates, updates, backups and restore.
+- [Operator scripts](/operations/scripts) — what each script does, where it
+  runs from, and which ones change the host. Start with `lab-remote.sh`, the
+  one command for running the host from the workstation.
+- [Architecture](/architecture) — what the system is made of, for when a step
+  needs context.
 
-The bare-metal migration helpers live in `infra/prod-migration/`:
+The common tasks, from the workstation:
 
-| Script | Does |
+| Task | Command |
 | --- | --- |
-| `inventory.sh` | Read-only survey of a host before any change |
-| `prepare-backup-disk.sh` | Partitions and mounts a new disk, refusing anything in use |
-| `backup-before-reinstall.sh` | Dumps every guest plus host configuration, verified and resumable |
+| See the host at a glance | `./scripts/lab-remote.sh status` |
+| Run the readiness checks | `./scripts/lab-remote.sh check` |
+| Deploy the latest commit | `./scripts/lab-remote.sh deploy` |
+| Back up now | `./scripts/lab-remote.sh backup` |
+| Import a template | `./scripts/lab-remote.sh import-template v2-templates/<name>` |
+| Check network isolation | `./scripts/lab-remote.sh matrix` |
+
+Each needs `LAB_REMOTE_HOST=<host>` set. Production still runs V1 on Proxmox
+until the cutover; `scripts/dev-remote.sh` reaches it.

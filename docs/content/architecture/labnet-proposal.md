@@ -71,7 +71,7 @@ the four others.
 
 ### The host is built from many hand-assembled parts
 
-The [production rebuild](/operations/production-rebuild) runbook has about 35
+The V1 production rebuild runbook (`docs/content/operations/production-rebuild.md`, deleted in stage 7; see the `main` branch) had about 35
 sections. Most of them exist because the services run *inside* Proxmox guests:
 
 - Three permanent guests: LXC 201 for the application, LXC 200 for Guacamole
